@@ -25,7 +25,13 @@ static volatile enum state state;
 static volatile bool opened;
 static volatile bool cmd_ready;     /* command (ST_EXEC) or chunk (ST_DATA_OUT) */
 static uint32_t xfer_total, xfer_done, chunk_len;
-static uint32_t piece;              /* bytes of the current chunk done over SWD */
+/* memory data in 256 byte pieces, alternating between two slots at the
+ * start of data: one goes over USB while the other goes over SWD */
+static bool split;                  /* OUT data phase received piece by piece */
+static uint32_t out_armed, out_req; /* OUT bytes asked for, size of the last ask */
+static uint32_t in_read;            /* IN bytes read over SWD */
+static bool in_pending;             /* the last piece read is not queued yet */
+static uint32_t in_pending_len;
 
 static void arm_cmd(void)
 {
@@ -81,6 +87,19 @@ static bool drv_control(uint8_t rhport, uint8_t stage, const tusb_control_reques
     return false;
 }
 
+#define PIECE 256u
+#define SLOT(off) (data + (((off) / PIECE) & 1u) * PIECE)
+
+static void arm_out_piece(void)
+{
+    uint32_t k = xfer_total - out_armed;
+    if (k > PIECE)
+        k = PIECE;
+    usbd_edpt_xfer(rhport_used, EP_STLINK_OUT, SLOT(out_armed), (uint16_t)k, false);
+    out_req = k;
+    out_armed += k;
+}
+
 static void arm_out_chunk(void)
 {
     uint32_t n = xfer_total - xfer_done;
@@ -104,8 +123,12 @@ static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t 
         xfer_done = 0;
         if (xfer_total) {
             state = ST_DATA_OUT;
-            piece = 0;
-            arm_out_chunk();
+            split = stlink_mem_splittable(cmd);
+            out_armed = 0;
+            if (split)
+                arm_out_piece();
+            else
+                arm_out_chunk();
         } else {
             state = ST_EXEC;
             cmd_ready = true;
@@ -131,42 +154,40 @@ const usbd_class_driver_t stlink_driver = {
 /* Memory data is moved over SWD in pieces, one per main loop pass: a whole
  * 6 KB chunk at once keeps the loop away from the VCP for tens of ms, and
  * at 2 Mbit/s its receive buffer overflows. */
-#define PIECE 256u
 
-static uint32_t chunk_size(void)
+/* IN data: each piece goes out as soon as it is read, while the next one
+ * is read into the other slot. Every piece but the last is whole packets,
+ * so the host sees one transfer. */
+static void in_queue(void)
 {
-    uint32_t n = xfer_total - xfer_done;
-    return n > STLINK_DATA_MAX ? STLINK_DATA_MAX : n;
+    usbd_edpt_xfer(rhport_used, EP_STLINK_IN, SLOT(in_read - in_pending_len),
+                   (uint16_t)in_pending_len, false);
+    in_pending = false;
 }
 
-/* one piece of the current IN chunk; the chunk goes out when complete */
 static void in_step(void)
 {
-    uint32_t n = chunk_size(), k = n - piece;
+    if (in_pending) {
+        if (usbd_edpt_busy(rhport_used, EP_STLINK_IN))
+            return;
+        in_queue();
+    }
+    if (in_read >= xfer_total) {
+        arm_cmd();
+        return;
+    }
+    /* the other slot may still be going out; this one is free */
+    uint32_t k = xfer_total - in_read;
     if (k > PIECE)
         k = PIECE;
-    stlink_mem_in(cmd, xfer_done + piece, data + piece, k);
-    piece += k;
-    if (piece < n)
-        return;
-    usbd_edpt_xfer(rhport_used, EP_STLINK_IN, data, (uint16_t)n, false);
-    xfer_done += n;
-    piece = 0;
-    if (xfer_done >= xfer_total)
+    stlink_mem_in(cmd, in_read, SLOT(in_read), k);
+    in_read += k;
+    in_pending = true;
+    in_pending_len = k;
+    if (!usbd_edpt_busy(rhport_used, EP_STLINK_IN))
+        in_queue();
+    if (in_read >= xfer_total && !in_pending)
         arm_cmd();
-}
-
-/* one piece of the received OUT chunk; true when the chunk is done */
-static bool out_step(void)
-{
-    uint32_t k = chunk_len - piece;
-    if (!stlink_mem_splittable(cmd))
-        k = chunk_len;
-    else if (k > PIECE)
-        k = PIECE;
-    stlink_mem_out(cmd, xfer_done + piece, data + piece, k);
-    piece += k;
-    return piece >= chunk_len;
 }
 
 /* ---- trace endpoint ---------------------------------------------------
@@ -297,19 +318,31 @@ void stlink_usb_task(void)
     trace_task();
 
     if (state == ST_DATA_IN) {
-        /* the buffer is refilled only once the previous chunk has gone */
-        if (piece || !usbd_edpt_busy(rhport_used, EP_STLINK_IN))
-            in_step();
+        in_step();
         return;
     }
     if (!cmd_ready)
         return;
 
-    if (state == ST_DATA_OUT) {
-        if (!out_step())
-            return;
+    if (state == ST_DATA_OUT && split) {
+        /* the next piece is received while this one goes over SWD */
+        uint32_t n = chunk_len;
+        bool last = n < out_req || out_armed >= xfer_total;
+        uint8_t *src = SLOT(xfer_done);
         cmd_ready = false;
-        piece = 0;
+        if (!last)
+            arm_out_piece();
+        stlink_mem_out(cmd, xfer_done, src, n);
+        xfer_done += n;
+        if (last)
+            arm_cmd();
+        return;
+    }
+
+    if (state == ST_DATA_OUT) {
+        /* not splittable (RW_MISC_OUT): the whole chunk at once */
+        cmd_ready = false;
+        stlink_mem_out(cmd, xfer_done, data, chunk_len);
         xfer_done += chunk_len;
         if (xfer_done >= xfer_total || chunk_len == 0 || (chunk_len % 64u))
             arm_cmd();
@@ -325,8 +358,8 @@ void stlink_usb_task(void)
 
     xfer_total = stlink_in_len(cmd);
     if (xfer_total) {
-        xfer_done = 0;
-        piece = 0;
+        in_read = 0;
+        in_pending = false;
         state = ST_DATA_IN;
         in_step();
         return;

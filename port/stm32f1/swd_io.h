@@ -1,7 +1,7 @@
 /*
  * Fast SWD pin primitives for the STM32F1 port (bit-banged GPIO).
  * Included by the portable SWD engine; must provide:
- *   swd_io_clk_hi/lo, swd_io_dio_set, swd_io_dio_get,
+ *   swd_io_clk_hi/lo, swd_io_dio_set, swd_io_dio_set_clk_lo, swd_io_dio_get,
  *   swd_io_dio_output, swd_io_dio_input, swd_io_delay(n)
  *
  * SPDX-License-Identifier: MIT
@@ -29,6 +29,20 @@ static inline __attribute__((always_inline)) void swd_io_clk_lo(void)
 static inline __attribute__((always_inline)) void swd_io_dio_set(uint32_t bit)
 {
     GPIO_BSRR(SWDIO_PORT) = (bit & 1u) ? (1u << SWDIO_PIN) : (1u << (SWDIO_PIN + 16));
+}
+
+/* SWDIO to bit and SWCLK low: one store when both are on one port (the
+ * target samples on the rising edge, so data and falling edge may change
+ * together) */
+static inline __attribute__((always_inline)) void swd_io_dio_set_clk_lo(uint32_t bit)
+{
+#if SWCLK_PORT == SWDIO_PORT
+    GPIO_BSRR(SWDIO_PORT) = (1u << (SWCLK_PIN + 16)) |
+                            ((bit & 1u) ? (1u << SWDIO_PIN) : (1u << (SWDIO_PIN + 16)));
+#else
+    swd_io_dio_set(bit);
+    swd_io_clk_lo();
+#endif
 }
 
 static inline __attribute__((always_inline)) uint32_t swd_io_dio_get(void)

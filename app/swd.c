@@ -85,16 +85,14 @@ static void write_bits(uint32_t data, unsigned n)
     uint32_t d1 = delay >> 1, d2 = delay - d1;
     if (!delay) {                       /* full speed */
         while (n--) {
-            swd_io_dio_set(data);
-            swd_io_clk_lo();
+            swd_io_dio_set_clk_lo(data);
             data >>= 1;
             swd_io_clk_hi();
         }
         return;
     }
     while (n--) {
-        swd_io_dio_set(data);
-        swd_io_clk_lo();
+        swd_io_dio_set_clk_lo(data);
         swd_io_delay(d2);
         data >>= 1;
         swd_io_clk_hi();
