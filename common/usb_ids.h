@@ -104,9 +104,9 @@
 
 /* keep the string and the numbers in step; make dist / releases use the
  * string, the tool reads the numbers from the probe */
-#define HYBRIDLINK_VERSION  "0.8.2"
+#define HYBRIDLINK_VERSION  "0.9.0"
 #define HYBRIDLINK_VER_MAJOR 0
-#define HYBRIDLINK_VER_MINOR 8
-#define HYBRIDLINK_VER_PATCH 2
+#define HYBRIDLINK_VER_MINOR 9
+#define HYBRIDLINK_VER_PATCH 0
 
 #endif

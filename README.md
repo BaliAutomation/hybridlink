@@ -15,9 +15,11 @@ at run time:
   STM32CubeProgrammer, OpenOCD and the stlink tools
 * **CMSIS-DAP mode**: DAPLink compatible CMSIS-DAP v2, for targets ST's
   tools do not cover, such as the RP2350
-* **WCH-Link mode**: WCH-Link compatible, for WCH's CH32V RISC-V chips over
-  their two-wire RVSWD interface; works with MounRiver Studio, WCH's
-  OpenOCD, wlink and probe-rs
+* **J-Link mode**: SEGGER J-Link compatible, recognised by OpenOCD's open
+  source `jlink` driver (no SEGGER software needed)
+* **WCH-Link mode** (not in the default build): WCH-Link compatible, for WCH's
+  CH32V RISC-V chips over RVSWD. Kept in the tree but built only with
+  `make WCH=1` — see [WCH-Link mode](#wch-link-mode)
 
 In every mode:
 
@@ -33,9 +35,10 @@ portable, so other probe MCUs can follow.
 
 No ST code is used: no HAL, no CMSIS device headers, no ST libraries.
 The STM32F1 port is written at register level from the reference manual.
-Likewise no WCH code and no Arm CMSIS-DAP reference code: the WCH-Link and
-CMSIS-DAP protocols are written from observation and from the published
-specifications.
+Likewise no Arm CMSIS-DAP reference code, no SEGGER software and no WCH code:
+the CMSIS-DAP, J-Link and WCH-Link protocols are written from observation and
+from the published specifications. The J-Link USB protocol was analysed on a
+genuine J-Link and reimplemented without using any SEGGER binaries.
 
 The firmware has two parts:
 
@@ -90,21 +93,23 @@ does not negotiate it.
 |------|-----|-----|
 | ST-Link (default) | `0483:3752`, ST-Link/V2-1 | STM32CubeIDE, STM32CubeProgrammer, OpenOCD, stlink |
 | CMSIS-DAP | `0D28:0204`, "hybridlink CMSIS-DAP" | OpenOCD, pyOCD, probe-rs, Pico SDK tools |
-| WCH-Link | `1A86:8010`, "WCH-Link" | MounRiver Studio, WCH OpenOCD, wlink, probe-rs (CH32V RISC-V targets) |
+| J-Link | `1366:0105`, "J-Link" | OpenOCD's `jlink` driver (open source, no SEGGER software) |
+| WCH-Link (`make WCH=1`) | `1A86:8010`, "WCH-Link" | MounRiver Studio, WCH OpenOCD, wlink, probe-rs (CH32V RISC-V targets) |
 
 ```bash
 hybridlink set-type dap --serial <serial>
 ```
 
 ```bash
-hybridlink set-type wch --serial <serial>
+hybridlink set-type jlink --serial <serial>
 ```
 
 ```bash
 hybridlink set-type st --serial <serial>
 ```
 
-(`stlink`, `daplink` and `wchlink` work as well.)
+(`stlink` and `daplink` work as well. `set-type wch` needs a `make WCH=1`
+build; otherwise a probe set to it runs as ST-Link.)
 
 The mode is stored in the configuration page and the probe restarts in it.
 All modes keep the virtual COM port, the serial number, the bootloader and
@@ -124,9 +129,30 @@ the VCP. The command processor is written from the published protocol
 setups apply; tools find CMSIS-DAP probes by the product string, so any
 VID/PID works (`DAP_USB_VID` / `DAP_USB_PID` at build time).
 
+### J-Link mode
+
+J-Link mode makes the probe answer SEGGER's J-Link USB protocol (`1366:0105`)
+so OpenOCD's open-source `jlink` adapter driver (libjaylink, from the sigrok
+project) can drive it — no SEGGER software needed:
+
+```bash
+openocd -c "adapter driver jlink" -c "transport select swd" \
+        -f target/stm32f4x.cfg
+```
+
+The protocol was analysed on a genuine J-Link and reimplemented from observed
+behaviour without using any SEGGER binaries ([app/jlink.c](app/jlink.c)). The
+probe presents a decimal J-Link serial over USB (libjaylink parses it as one);
+`hybridlink --serial <24-hex>` still selects the probe, and `hybridlink info`
+shows the decimal serial. SEGGER's own J-Link Commander is not a target: it
+applies a licence / genuineness check to unrecognised probes.
+
 ### WCH-Link mode
 
-WCH-Link mode makes the probe look like a WCH-Link (firmware 2.12, the
+WCH-Link mode is kept in the tree but left out of the default build (build it
+with `make WCH=1`); it grew the application past the DAPLink drag-and-drop
+image budget, and WCH offer no meaningful support for their tools. It makes
+the probe look like a WCH-Link (firmware 2.12, the
 CH549 based "WCH-Link-CH549") and debug WCH's CH32V RISC-V chips over
 RVSWD, WCH's two-wire debug interface, on the probe's SWCLK and SWDIO pins.
 Wiring to a CH32V board: SWCLK to the target's SWCLK/CLK (PA14 on a
@@ -671,8 +697,19 @@ CMSIS-DAP mode, against an STM32F407 (OpenOCD 0.12):
 * GDB: reset halt, step, hardware breakpoint; pyOCD (generic cortex_m)
 * SWO: 2 Mbaud UART trace through `DAP_SWO_Data`, byte exact at full rate
 
-WCH-Link mode, against a CH32V307 (CH32V307V-R1 board, its own WCH-Link
-disconnected):
+J-Link mode, against an STM32F407 (OpenOCD 0.12 `jlink` driver, no SEGGER
+software):
+
+* `init`: SWD DPIDR `0x2ba01477`, Cortex-M4 detected (6 breakpoints,
+  4 watchpoints), gdb server started
+* halt, core register read (PC/SP), 32-bit memory read and write (RAM
+  write/read-back, flash and CPUID read)
+* known gaps: an intermittent ~1 s USB reply timeout that OpenOCD retries
+  through, and SEGGER's own J-Link Commander, which applies a licence check
+  to unrecognised probes (use the open-source drivers)
+
+WCH-Link mode (`make WCH=1`), against a CH32V307 (CH32V307V-R1 board, its own
+WCH-Link disconnected):
 
 * wlink 0.1.3: status, registers, flash of 20 KB in about 3 s, erase,
   reset, read protection on and off
