@@ -13,6 +13,7 @@
 #include <string.h>
 #include "jlink.h"
 #include "swd.h"
+#include "hal.h"
 
 /* Capabilities reported by the probe (GET_CAPS / GET_CAPS_EX). A capability
  * bitmask, not a signature; reporting the same values keeps the host happy. */
@@ -46,7 +47,9 @@ enum {
 
 void jlink_init(void)
 {
+    hal_target_init();                         /* target-facing SWD hardware */
     swd_init();
+    swd_set_clock(1000000);                    /* default until SET_SPEED */
 }
 
 static void put32(uint8_t *p, uint32_t v)
@@ -62,6 +65,49 @@ static void reply(struct jlink_reply *r, uint16_t n)
 {
     r->total = r->first = r->prefix = n;
     r->fill = 0;
+}
+
+static uint32_t u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* ---- SWD transfer layer: J-Link cf/1a/c5 over the swd.h engine --------- */
+
+/* SWD request: APnDP (bit0), RnW (bit1), A[3:2] (bits 2..3) */
+#define SWD_REQ(apndp, rnw, a32) \
+    (((apndp) & 1u) | (((rnw) & 1u) << 1) | (((a32) & 3u) << 2))
+
+/* Establish SWD with hybridlink's proven connect (JTAG->SWD switch, line
+ * reset, DPIDR read, debug power-up), then invalidate the cached high-level
+ * state so the host's raw 0x1a transfers start clean. */
+static void jl_swd_switch(void)
+{
+    uint32_t idcode = 0;
+    swd_connect(&idcode);
+    swd_invalidate();
+}
+
+/* one DP/AP transfer with WAIT retries and trailing idle clocks (the SWD
+ * line must be clocked after each transfer or the next one desyncs) */
+static unsigned jl_xfer(unsigned req, uint32_t *data)
+{
+    for (int i = 0; i < 20; i++) {
+        unsigned ack = swd_raw_transfer(req, data);
+        swd_raw_idle(8);
+        if (ack != SWD_ACK_WAIT)
+            return ack;
+    }
+    return SWD_ACK_WAIT;
+}
+
+/* AP register read: posted read, value fetched from DP RDBUFF (A=0x0C) */
+static unsigned jl_ap_read(unsigned a32, uint32_t *v)
+{
+    uint32_t dummy = 0;
+    jl_xfer(SWD_REQ(1, 1, a32), &dummy);
+    return jl_xfer(SWD_REQ(0, 1, 3), v);
 }
 
 void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
@@ -149,6 +195,11 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         break;
     }
     case EMU_SET_SPEED:
+        if (len >= 3) {
+            unsigned khz = (unsigned)req[1] | ((unsigned)req[2] << 8);
+            if (khz && khz != 0xFFFF)
+                swd_set_clock(khz * 1000u);
+        }
         break;                                 /* no reply (total stays 0) */
     case EMU_READ_CONFIG: {
         /* 0x16 <idx> ... "IDSEGGER". Reply: 4-byte header [00, size/256, 0, 0]
@@ -159,8 +210,10 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         uint32_t size;
         resp[0] = 0x00; resp[2] = 0x00; resp[3] = 0x00;
         if (idx == 2) {
-            size = 512;
-            resp[1] = 0x02;
+            size = 8192;                   /* a 512-byte block read stalls the
+                                            * host; 8192 streams fine. S/N is in
+                                            * the first 4 bytes either way. */
+            resp[1] = 0x20;
             resp[4] = 0x7e; resp[5] = 0x0b; resp[6] = 0xf6; resp[7] = 0x2d;
             r->prefix = 8;
         } else {
@@ -174,10 +227,66 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         r->total = 4 + size;
         break;
     }
+    case EMU_HW_JTAG3: {
+        /* cf <dummy> <numbits:u16 LE> <bits...>: JTAG->SWD switch / line
+         * reset. We perform a real switch via swd.h; the host reads registers
+         * via 0x1a, not from the TDO, so a zero TDO is returned. */
+        unsigned nbits = len > 3 ? ((unsigned)req[2] | ((unsigned)req[3] << 8)) : 0;
+        unsigned tdo = (nbits + 7) / 8 + 1;
+        if (nbits > 64)
+            jl_swd_switch();
+        if (tdo > JLINK_BUF)
+            tdo = JLINK_BUF;
+        memset(resp, 0, tdo);
+        reply(r, (uint16_t)tdo);
+        break;
+    }
+    case EMU_DAP_XFER: {
+        /* 1a 00 01 00 <count:u32> then count x 20-byte transactions.
+         * txn: [0..4] data (write) ; [16]=A[3:2] [17]=APnDP [18]=RnW.
+         * Reply: count x (4-byte status + 4-byte read data). */
+        if (len < 8) { put32(resp, 0); reply(r, 4); break; }
+        uint32_t count = u32(req + 4);
+        if (count == 0 || 8u + count * 20u > len || count * 8u > JLINK_BUF) {
+            put32(resp, 0); reply(r, 4); break;
+        }
+        uint16_t out = 0;
+        for (uint32_t t = 0; t < count; t++) {
+            const uint8_t *tx = req + 8 + t * 20;
+            uint32_t data = u32(tx), rd = 0;
+            uint8_t a32 = tx[16] & 3, apndp = tx[17] & 1, rnw = tx[18] & 1;
+            unsigned ack = rnw ? (apndp ? jl_ap_read(a32, &rd)
+                                        : jl_xfer(SWD_REQ(0, 1, a32), &rd))
+                               : jl_xfer(SWD_REQ(apndp, 0, a32), &data);
+            put32(resp + out, ack == SWD_ACK_OK ? 0u : 1u); out += 4;
+            put32(resp + out, rd); out += 4;
+        }
+        reply(r, out);
+        break;
+    }
+    case EMU_MEM_ACCESS: {
+        /* c5 <flag> <rw> <addr32> <len32> [data]: word block access.
+         * Reply: <data> (read) then a 4-byte trailer = bytes transferred. */
+        if (len < 11) { put32(resp, 0); reply(r, 4); break; }
+        uint8_t rw = req[2];
+        uint32_t addr = u32(req + 3), n = u32(req + 7);
+        mem_set_ap(0);
+        mem_ap_init(0);
+        if (rw == 0) {
+            if (n > JLINK_BUF - 4u)
+                n = JLINK_BUF - 4u;
+            mem_read(addr, resp, n, 4, true);
+            put32(resp + n, n);
+            reply(r, (uint16_t)(n + 4));
+        } else {
+            if (11u + n <= len)
+                mem_write(addr, req + 11, n, 4, true);
+            put32(resp, n);
+            reply(r, 4);
+        }
+        break;
+    }
     default:
-        /* Transfer / aux commands not implemented yet. Return a zero word so
-         * the host does not block on a read; target connect will fail until
-         * 0xcf / 0x1a / 0xc5 are wired to swd.h. */
         put32(resp, 0);
         reply(r, 4);
         break;

@@ -11,7 +11,7 @@
 /* All four modes' static buffers coexist in RAM (runtime mode switch), and
  * the F103 has only 20 KiB. Replies hold at most a small prefix here; large
  * blocks (the config area) are streamed as a fill byte, not buffered. */
-#define JLINK_BUF 160
+#define JLINK_BUF 256
 
 /* A reply can be larger than the prefix actually written to resp[]: the host
  * reads `first` bytes (a length/header), then the rest. Bytes at position
