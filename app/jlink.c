@@ -30,6 +30,7 @@ enum {
     EMU_SET_SPEED   = 0x05,
     EMU_GET_STATE   = 0x07,
     EMU_STATUS_09   = 0x09,
+    EMU_INFO_0C     = 0x0c,
     EMU_INFO_0D     = 0x0d,
     EMU_INFO_0E     = 0x0e,
     EMU_READ_CONFIG = 0x16,
@@ -160,10 +161,26 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         reply(r, 8);
         break;
     case EMU_SELECT_IF:
-        /* param 0xFF = query supported mask (bit1 SWD); else select -> 1 */
-        put32(resp, (len > 1 && req[1] == 0xFF) ? 0x00000002u : 0x00000001u);
+        /* param 0xFF = query supported mask (bit1 SWD); else select an
+         * interface and return the PREVIOUSLY selected one (0, as the genuine
+         * probe does on the first SWD select). */
+        put32(resp, (len > 1 && req[1] == 0xFF) ? 0x00000002u : 0x00000000u);
         reply(r, 4);
         break;
+    case EMU_INFO_0C: {
+        /* hardware/config info; fixed answers observed on the genuine probe */
+        uint8_t sub = len > 1 ? req[1] : 0;
+        if (sub == 0x02) {
+            static const uint8_t s[20] = {
+                0x01,0,0,0, 0x06,0,0,0, 0x01,0,0,0, 0x34,0x03,0,0, 0,0,0,0 };
+            memcpy(resp, s, sizeof s);
+            reply(r, sizeof s);
+        } else {
+            put32(resp, sub == 0x01 ? 0x000000DAu : 0x00001806u);
+            reply(r, 4);
+        }
+        break;
+    }
     case EMU_GET_SPEEDS:
         /* base clock (Hz, LE) + min divider, as observed */
         resp[0] = 0x00; resp[1] = 0xa2; resp[2] = 0x4a; resp[3] = 0x04;
@@ -185,21 +202,28 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         reply(r, 4);
         break;
     case EMU_INFO_C1:
-        put32(resp, 0xFFFFFFFFu);
-        reply(r, 4);
+        /* the `c1 ff ff ff ff` form returns 128 bytes; any other returns 4 */
+        if (len >= 5 && req[1] == 0xFF && req[2] == 0xFF &&
+            req[3] == 0xFF && req[4] == 0xFF) {
+            memset(resp, 0xFF, 128);
+            reply(r, 128);
+        } else {
+            put32(resp, 0xFFFFFFFFu);
+            reply(r, 4);
+        }
         break;
     case EMU_STATUS_09: {
         /* 76-byte status struct: fixed prefix, echoed host pointer, VTref */
-        static uint32_t ctr = 0x000AB0BCu;
+        static uint32_t ctr = 0x000175DAu;
         uint8_t sub = len > 1 ? req[1] : 0;
-        static const uint8_t pre[8] = { 0x03,0x00,0x04,0x00,0x10,0x00,0x04,0x00 };
+        static const uint8_t pre[8] = { 0x01,0x00,0x04,0x00,0x10,0x00,0x04,0x00 };
         memset(resp, 0, 76);
         memcpy(resp, pre, 8);
         if (len >= 6)
             memcpy(resp + 8, req + 2, 4);       /* echo the pointer */
-        resp[18] = (sub == 0x64) ? 0x03 : 0x00;
+        resp[18] = (sub == 0x64) ? 0x01 : 0x00;
         put32(resp + 20, ctr);
-        ctr += 0x40u;
+        ctr += 1u;
         put32(resp + 72, 3300u);                /* VTref */
         reply(r, 76);
         break;
