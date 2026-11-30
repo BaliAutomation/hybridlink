@@ -26,15 +26,19 @@
 
 extern const usbd_class_driver_t stlink_driver;
 extern const usbd_class_driver_t dap_driver;
-extern const usbd_class_driver_t wch_driver;
 extern const usbd_class_driver_t jlink_driver;
+#if WCH
+extern const usbd_class_driver_t wch_driver;
+#endif
 
 const usbd_class_driver_t *usbd_app_driver_get_cb(uint8_t *count)
 {
     *count = 1;
     switch (settings_mode()) {
     case MODE_DAP: return &dap_driver;
+#if WCH
     case MODE_WCH: return &wch_driver;
+#endif
     case MODE_JLINK: return &jlink_driver;
     default:       return &stlink_driver;
     }
@@ -76,6 +80,7 @@ static const tusb_desc_device_t dap_dev = {
     .bNumConfigurations = 1,
 };
 
+#if WCH
 static const tusb_desc_device_t wch_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
@@ -92,6 +97,7 @@ static const tusb_desc_device_t wch_dev = {
     .iSerialNumber      = 3,
     .bNumConfigurations = 1,
 };
+#endif
 
 static const tusb_desc_device_t jlink_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
@@ -114,7 +120,9 @@ const uint8_t *tud_descriptor_device_cb(void)
 {
     switch (settings_mode()) {
     case MODE_DAP: return (const uint8_t *)&dap_dev;
+#if WCH
     case MODE_WCH: return (const uint8_t *)&wch_dev;
+#endif
     case MODE_JLINK: return (const uint8_t *)&jlink_dev;
     default:       return (const uint8_t *)&stlink_dev;
     }
@@ -162,6 +170,7 @@ static const uint8_t dap_cfg[] = {
 };
 TU_VERIFY_STATIC(sizeof(dap_cfg) == DAP_CONFIG_LEN, "config length");
 
+#if WCH
 #define WCH_IF_LEN (9 + 4 * 7)
 #define WCH_CONFIG_LEN (TUD_CONFIG_DESC_LEN + WCH_IF_LEN + TUD_CDC_DESC_LEN)
 
@@ -175,6 +184,7 @@ static const uint8_t wch_cfg[] = {
     VCP_DESC(6, 7, 64),
 };
 TU_VERIFY_STATIC(sizeof(wch_cfg) == WCH_CONFIG_LEN, "config length");
+#endif
 
 #define JLINK_IF_LEN (9 + 2 * 7)
 #define JLINK_CONFIG_LEN (TUD_CONFIG_DESC_LEN + JLINK_IF_LEN + TUD_CDC_DESC_LEN)
@@ -193,7 +203,9 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
     (void)index;
     switch (settings_mode()) {
     case MODE_DAP: return dap_cfg;
+#if WCH
     case MODE_WCH: return wch_cfg;
+#endif
     case MODE_JLINK: return jlink_cfg;
     default:       return stlink_cfg;
     }
@@ -274,10 +286,12 @@ static const char *const stlink_strings[] = {
     "ST-Link mass storage", "ST-Link VCP Ctrl", "ST-Link VCP Data",
 };
 
+#if WCH
 static const char *const wch_strings[] = {
     NULL, STLINK_USB_MANUFACTURER, WCH_USB_PRODUCT, NULL, "WCH-Link",
     NULL, "hybridlink VCP Ctrl", "hybridlink VCP Data",
 };
+#endif
 
 static const char *const dap_strings[] = {
     NULL, DAP_USB_MANUFACTURER, DAP_USB_PRODUCT, NULL, "CMSIS-DAP v2",
@@ -293,7 +307,9 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     static uint16_t buf[33];
     const char *const *strings = settings_mode() == MODE_DAP ? dap_strings
+#if WCH
                                : settings_mode() == MODE_WCH ? wch_strings
+#endif
                                : settings_mode() == MODE_JLINK ? jlink_strings
                                : stlink_strings;
     (void)langid;

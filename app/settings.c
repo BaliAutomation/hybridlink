@@ -36,6 +36,10 @@ bool settings_store16(uint32_t addr, uint16_t v)
 void settings_init(void)
 {
     mode = mode_stored();
+#if !WCH
+    if (mode == MODE_WCH)               /* WCH-Link mode not built: run ST-Link */
+        mode = MODE_STLINK;
+#endif
 }
 
 enum probe_mode settings_mode(void)
