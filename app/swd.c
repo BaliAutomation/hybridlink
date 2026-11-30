@@ -330,12 +330,12 @@ void swd_raw_seq(const uint8_t *dir, const uint8_t *out, uint8_t *in,
         unsigned idx = i >> 3, msk = 1u << (i & 7u);
         unsigned drv = dir[idx] & msk;
 
-        /* At a drive<->sample change, SWD needs one turnaround clock for the
-         * bus handover. The host leaves it out of the bit stream and expects
-         * the probe to insert it, so clock it here (line released) WITHOUT
-         * consuming a stream bit: that aligns the ACK with the host's first
-         * sample bit. */
-        if (driving != -1 && (int)(drv ? 1 : 0) != driving) {
+        /* Going from driving the request to sampling the ACK, SWD needs one
+         * turnaround clock for the bus handover. The host leaves only THIS
+         * turnaround out of its bit stream (it includes the sample->drive one
+         * itself), so insert a single released clock here, not consuming a
+         * stream bit, to align the ACK with the host's first sample bit. */
+        if (driving == 1 && !drv) {
             swd_io_dio_input();
             swd_io_clk_lo();
             swd_io_delay(d2);
