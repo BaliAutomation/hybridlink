@@ -46,6 +46,11 @@ static uint8_t cur_ap;
 static uint32_t csw_cache;
 static bool csw_valid;
 static uint32_t fault_addr;
+/* where the MEM-AP's TAR points after the last memory access through
+ * mem_read / mem_write, so that a transfer continued in the next piece
+ * needs no TAR write; any other AP access may move TAR and drops it */
+static uint32_t tar_next;
+static bool tar_valid;
 
 void swd_set_delay(uint32_t d)
 {
@@ -57,6 +62,11 @@ void swd_set_clock(uint32_t hz)
     delay = swd_io_delay_for(hz);
 }
 
+void swd_set_clock_near(uint32_t hz)
+{
+    delay = swd_io_delay_near(hz);
+}
+
 void swd_init(void)
 {
     swd_io_clk_hi();
@@ -64,6 +74,7 @@ void swd_init(void)
     swd_io_dio_output();
     select_valid = false;
     csw_valid = false;
+    tar_valid = false;
 }
 
 /* ---- bit level -------------------------------------------------------- */
@@ -317,6 +328,7 @@ void swd_invalidate(void)
 {
     select_valid = false;
     csw_valid = false;
+    tar_valid = false;
 }
 
 /* ---- DP / AP ------------------------------------------------------------ */
@@ -377,11 +389,13 @@ uint8_t ap_write(uint8_t ap, uint8_t addr, uint32_t val)
         return st;
     if (ap == cur_ap && (addr & 0xFCu) == AP_CSW)
         csw_valid = false;
+    tar_valid = false;
     return ack_to_status(transfer_retry(0x1u | (addr & 0xCu), &val), true);
 }
 
 uint8_t ap_read(uint8_t ap, uint8_t addr, uint32_t *val)
 {
+    tar_valid = false;
     uint8_t st = ap_select(ap, addr);
     if (st != STLINK_OK)
         return st;
@@ -405,6 +419,7 @@ uint8_t swd_connect(uint32_t *idcode)
     swd_line_reset();
     select_valid = false;
     csw_valid = false;
+    tar_valid = false;
 
     unsigned ack = transfer(0x2u | DP_IDCODE, idcode);
     if (ack != SWD_ACK_OK) {
@@ -437,14 +452,17 @@ void swd_disconnect(void)
     swd_io_dio_input();
     select_valid = false;
     csw_valid = false;
+    tar_valid = false;
 }
 
 /* ---- MEM-AP --------------------------------------------------------- */
 
 void mem_set_ap(uint8_t ap)
 {
-    if (ap != cur_ap)
+    if (ap != cur_ap) {
         csw_valid = false;
+        tar_valid = false;
+    }
     cur_ap = ap;
 }
 
@@ -476,6 +494,7 @@ static uint8_t set_csw(uint32_t csw)
 static uint8_t mem_error(uint8_t st, uint32_t addr)
 {
     if (st != STLINK_OK) {
+        tar_valid = false;
         fault_addr = addr;
         uint32_t cs = 0;
         if (dp_read(DP_CTRLSTAT, &cs) == STLINK_OK && (cs & CTRL_STICKYERR))
@@ -513,6 +532,16 @@ static uint32_t csw_for(unsigned size, bool inc)
     return csw_high | s | (inc ? CSW_INC : 0);
 }
 
+/* TAR auto increment is only guaranteed within 1 KiB: on a boundary TAR
+ * may have wrapped, so it is written again */
+static unsigned set_tar(uint32_t addr, bool inc)
+{
+    if (tar_valid && inc && addr == tar_next && (addr & 1023u))
+        return SWD_ACK_OK;
+    tar_valid = false;
+    return transfer_retry(0x1u | AP_TAR, &addr);
+}
+
 uint8_t mem_read(uint32_t addr, uint8_t *buf, uint32_t len, unsigned size, bool inc)
 {
     uint8_t st = set_csw(csw_for(size, inc));
@@ -527,8 +556,7 @@ uint8_t mem_read(uint32_t addr, uint8_t *buf, uint32_t len, unsigned size, bool 
         uint32_t chunk = inc ? 1024u - (addr & 1023u) : len;
         if (chunk > len)
             chunk = len;
-        uint32_t tar = addr;
-        unsigned ack = transfer_retry(0x1u | AP_TAR, &tar);
+        unsigned ack = set_tar(addr, inc);
         if (ack != SWD_ACK_OK)
             return mem_error(ack_to_status(ack, true), addr);
         /* first DRW read is posted */
@@ -556,11 +584,19 @@ uint8_t mem_read(uint32_t addr, uint8_t *buf, uint32_t len, unsigned size, bool 
         }
         addr += inc ? chunk : 0;
         len -= chunk;
+        tar_next = addr;
+        tar_valid = inc;
     }
     return STLINK_OK;
 }
 
 uint8_t mem_write(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size, bool inc)
+{
+    return mem_write_part(addr, buf, len, size, inc, true);
+}
+
+uint8_t mem_write_part(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size,
+                       bool inc, bool last)
 {
     uint8_t st = set_csw(csw_for(size, inc));
     if (st != STLINK_OK)
@@ -573,8 +609,7 @@ uint8_t mem_write(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size
         uint32_t chunk = inc ? 1024u - (addr & 1023u) : len;
         if (chunk > len)
             chunk = len;
-        uint32_t tar = addr;
-        unsigned ack = transfer_retry(0x1u | AP_TAR, &tar);
+        unsigned ack = set_tar(addr, inc);
         if (ack != SWD_ACK_OK)
             return mem_error(ack_to_status(ack, true), addr);
         for (uint32_t done = 0; done < chunk; done += size) {
@@ -592,8 +627,13 @@ uint8_t mem_write(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size
         }
         addr += inc ? chunk : 0;
         len -= chunk;
+        tar_next = addr;
+        tar_valid = inc;
     }
-    /* make sure the last write completed */
+    /* make sure the last write completed; within a transfer the next
+     * piece's first write does that */
+    if (!last)
+        return STLINK_OK;
     uint32_t dummy;
     unsigned ack = transfer_retry(0x2u | DP_RDBUFF, &dummy);
     return mem_error(ack_to_status(ack, true), addr);

@@ -67,17 +67,35 @@ static inline __attribute__((always_inline)) void swd_io_delay(uint32_t n)
  * cycles per step. Step 0 is about 3.7 MHz reading, 2.8 MHz writing. */
 #define SWD_IO_CPU_HZ   72000000u
 
-static inline uint32_t swd_io_delay_for(uint32_t hz)
+/* CPU cycles per bit at delay step d */
+static inline uint32_t swd_io_period(uint32_t d)
 {
     static const uint8_t period[] = { 19, 27, 30, 35, 38 };
+    return d < sizeof(period) ? period[d] : 14u + 6u * d;
+}
+
+static inline uint32_t swd_io_delay_for(uint32_t hz)
+{
     if (hz == 0)
         hz = 1;
     uint32_t target = (SWD_IO_CPU_HZ + hz - 1u) / hz;   /* min cycles per bit */
-    for (uint32_t d = 0; d < sizeof(period); d++)
-        if (period[d] >= target)
+    for (uint32_t d = 0; d < 5u; d++)
+        if (swd_io_period(d) >= target)
             return d;
     uint32_t d = (target - 14u + 5u) / 6u;
-    return d < sizeof(period) ? sizeof(period) : d;
+    return d < 5u ? 5u : d;
+}
+
+/* the delay step whose clock is closest to hz, possibly a little above it
+ * (for hosts that pick from a fixed list of nominal clocks) */
+static inline uint32_t swd_io_delay_near(uint32_t hz)
+{
+    uint32_t d = swd_io_delay_for(hz);
+    if (d == 0)
+        return 0;
+    uint32_t slow = SWD_IO_CPU_HZ / swd_io_period(d);      /* <= hz */
+    uint32_t fast = SWD_IO_CPU_HZ / swd_io_period(d - 1u);  /* >  hz */
+    return fast - hz < hz - slow ? d - 1u : d;
 }
 
 #endif
