@@ -91,6 +91,23 @@ def serial_of(d, errors=None):
         return None
 
 
+def jlink_serial(sthex):
+    """the decimal J-Link serial hybridlink derives from the 24-hex UID serial
+    when in J-Link mode (keep in step with usb_jlink_serial() in
+    common/usb_serial.c). J-Link tools, and so the probe's USB iSerial, use a
+    decimal serial, so --serial <ST hex> would otherwise not select a probe
+    running in J-Link mode."""
+    if not sthex or len(sthex) != 24:
+        return None
+    try:
+        uid = [int(sthex[i:i + 8], 16) for i in (0, 8, 16)]
+    except ValueError:
+        return None
+    mix = (uid[0] ^ (uid[1] * 2654435761 & 0xFFFFFFFF)
+           ^ ((uid[2] << 3) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    return f"{100000000 + mix % 900000000:012d}"
+
+
 def find(serial, wait=0.0):
     """the probe: an ST-Link, or hybridlink in CMSIS-DAP mode"""
     t = time.time()
@@ -102,7 +119,8 @@ def find(serial, wait=0.0):
             if not st and ids not in HL_IDS:
                 continue
             sn = serial_of(d, errors)
-            if serial is not None and sn != serial:
+            if serial is not None and sn != serial and not (
+                    ids in JLINK_IDS and jlink_serial(serial) == sn):
                 continue
             if not st and hl_versions(d) is None:
                 continue                    # some other CMSIS-DAP probe / a WCH-Link
