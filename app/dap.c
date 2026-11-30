@@ -521,8 +521,10 @@ static uint32_t execute_one(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_
 
     case ID_SWO_DATA: {
         uint32_t max = get16(q + 1), n = 0;
-        if (max > rmax - 4)
-            max = rmax - 4;
+        /* short of a whole DAP packet: such a response would need a zero
+         * length packet for some hosts and must not get one for others */
+        if (max > rmax - 5)
+            max = rmax - 5;
         while (n < max) {
             const uint8_t *p;
             uint32_t c = hal_swo_peek(&p);

@@ -120,6 +120,16 @@ JTAG is not supported (the Jolt Connect only routes SWD); there is no HID
 the VCP. The command processor is written from the published protocol
 ([app/dap.c](app/dap.c)), not taken from Arm's reference code.
 
+DAP packets are 1024 bytes (4 queued), carried in 64-byte USB packets: one
+`DAP_TransferBlock` moves up to 254 words, where 64-byte DAP packets
+allowed 15. A request ends with a short or zero-length USB packet or a full
+DAP packet; hosts that write a request of whole USB packets without a
+zero-length packet (probe-rs, rarely) get it executed after 3 ms of
+silence. A response of whole USB packets is followed by a zero-length
+packet. The request queue and the response use the same RAM as ST-Link
+mode's transfer buffer ([app/probe_buf.c](app/probe_buf.c)), as one boot
+runs one mode.
+
 `0D28:0204` is the DAPLink identity, kept so existing udev rules and tool
 setups apply; tools find CMSIS-DAP probes by the product string, so any
 VID/PID works (`DAP_USB_VID` / `DAP_USB_PID` at build time).
@@ -441,6 +451,7 @@ app/               probe application
   stlink_usb.c     TinyUSB class driver for the ST-Link debug interface
   dap.c            CMSIS-DAP command processor (transport independent)
   dap_usb.c        TinyUSB class driver for the CMSIS-DAP v2 interface
+  probe_buf.c      bulk data buffer shared by the ST-Link and CMSIS-DAP modes
   wch.c            WCH-Link command set (transport independent)
   wch_flash.c      CH32V flash programming through the debug module
   wch_usb.c        TinyUSB class driver for the WCH-Link interface

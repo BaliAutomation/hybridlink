@@ -13,6 +13,7 @@
 #include "stlink.h"
 #include "hal.h"
 #include "usb_desc.h"
+#include "probe_buf.h"
 
 enum state { ST_CMD, ST_DATA_OUT, ST_EXEC, ST_DATA_IN };
 
@@ -20,7 +21,7 @@ static uint8_t rhport_used;
 static uint8_t cmd[64];
 /* OUT data and IN replies share one buffer: the protocol is strictly
  * sequential and no command has both a data phase and a reply */
-static uint8_t data[STLINK_DATA_MAX + 16] __attribute__((aligned(4)));
+static uint8_t *const data = probe_buf;
 static volatile enum state state;
 static volatile bool opened;
 static volatile bool cmd_ready;     /* command (ST_EXEC) or chunk (ST_DATA_OUT) */
