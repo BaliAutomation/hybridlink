@@ -14,6 +14,7 @@
 #include "jlink.h"
 #include "swd.h"
 #include "hal.h"
+#include "usb_serial.h"
 
 /* Capabilities reported by the probe (GET_CAPS / GET_CAPS_EX). A capability
  * bitmask, not a signature; reporting the same values keeps the host happy. */
@@ -33,7 +34,9 @@ enum {
     EMU_INFO_0C     = 0x0c,
     EMU_INFO_0D     = 0x0d,
     EMU_INFO_0E     = 0x0e,
-    EMU_READ_CONFIG = 0x16,
+    EMU_FREE_MEM    = 0xd4,                     /* free command-buffer memory */
+    EMU_READ_CONFIG = 0x16,                    /* JLinkExe config (IDSEGGER) */
+    EMU_CFG_READ    = 0xf2,                    /* libjaylink 256-byte config */
     EMU_INFO_C1     = 0xc1,
     EMU_SELECT_IF   = 0xc7,
     EMU_GET_SPEEDS  = 0xc0,
@@ -50,6 +53,8 @@ enum {
     EMU_DAP_SETUP   = 0xc4,                    /* DAP/CoreSight access setup */
     EMU_HW_RESET0   = 0xdc,                    /* drive nRESET low */
     EMU_HW_RESET1   = 0xdd,                    /* release nRESET */
+    EMU_HW_TRST0    = 0xde,                    /* drive nTRST low (JTAG) */
+    EMU_HW_TRST1    = 0xdf,                    /* release nTRST (JTAG) */
 };
 
 /* Reported level of the target nRESET line (GET_STATE byte 6): 1 = released
@@ -201,6 +206,12 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         put32(resp, 0x00044710u);
         reply(r, 4);
         break;
+    case EMU_FREE_MEM:
+        /* bytes of command buffer free. OpenOCD/libjaylink size their JTAG
+         * transfers by this; keep it within what jlink_usb.c can buffer. */
+        put32(resp, JLINK_BUF - 16u);
+        reply(r, 4);
+        break;
     case EMU_INFO_C1:
         /* the `c1 ff ff ff ff` form returns 128 bytes; any other returns 4 */
         if (len >= 5 && req[1] == 0xFF && req[2] == 0xFF &&
@@ -244,21 +255,31 @@ void jlink_execute(const uint8_t *req, uint16_t len, uint8_t *resp,
         nrst_high = 1;
         break;                                 /* no reply */
     case EMU_DAP_SETUP:
+    case EMU_HW_TRST0:                          /* nTRST is JTAG-only; for SWD */
+    case EMU_HW_TRST1:                          /* these are no-ops, no reply */
         break;                                 /* fire-and-forget, no reply */
+    case EMU_CFG_READ:
+        /* libjaylink (OpenOCD) reads the 256-byte raw config with a bare 0xf2.
+         * Serial at offset 0 (LE); the rest zero. OpenOCD takes the serial
+         * from the USB iSerial, so the body need only be the right length. */
+        memset(resp, 0, JLINK_BUF);
+        put32(resp, usb_jlink_serial());
+        r->first = r->prefix = r->total = JLINK_BUF;       /* 256 bytes */
+        r->fill = 0;
+        break;
     case EMU_READ_CONFIG: {
-        /* 0x16 <idx> ... "IDSEGGER". Reply: 4-byte header [00, size/256, 0, 0]
-         * read first, then a <size> block. The genuine probe's blocks are a
-         * short head then all 0xFF: idx2 -> 512 (head 7e 0b f6 2d), idx0 and
-         * others -> 8192 (head 00 01). Reproduced here, FF streamed as fill. */
+        /* JLinkExe sends `16 <idx> 00 00 00 00 "IDSEGGER"` and reads a 4-byte
+         * header then a <size> block (short head, rest 0xFF). */
         uint8_t idx = len > 1 ? req[1] : 0;
         uint32_t size;
         resp[0] = 0x00; resp[2] = 0x00; resp[3] = 0x00;
         if (idx == 2) {
             size = 8192;                   /* a 512-byte block read stalls the
-                                            * host; 8192 streams fine. S/N is in
-                                            * the first 4 bytes either way. */
+                                            * host; 8192 streams fine. The S/N
+                                            * is in the first 4 bytes (LE), and
+                                            * must match the USB iSerial. */
             resp[1] = 0x20;
-            resp[4] = 0x7e; resp[5] = 0x0b; resp[6] = 0xf6; resp[7] = 0x2d;
+            put32(resp + 4, usb_jlink_serial());
             r->prefix = 8;
         } else {
             size = 8192;

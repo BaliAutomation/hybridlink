@@ -304,6 +304,11 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     }
     if (index == 3) {
         char sn[25];
+        if (settings_mode() == MODE_JLINK) {
+            /* J-Link tools parse the iSerial as a decimal J-Link serial */
+            usb_jlink_serial_string(sn);
+            return usb_string_desc(buf, 32, sn);
+        }
         usb_serial_string(sn);
         return usb_string_desc(buf, 32, sn);
     }
