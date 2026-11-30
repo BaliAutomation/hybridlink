@@ -325,22 +325,32 @@ void swd_raw_seq(const uint8_t *dir, const uint8_t *out, uint8_t *in,
 {
     uint32_t d1 = delay >> 1, d2 = delay - d1;
     int driving = -1;                       /* force the first direction set */
+    int debt = 0;                           /* owed turnaround clock to reclaim */
 
     for (unsigned i = 0; i < nbits; i++) {
         unsigned idx = i >> 3, msk = 1u << (i & 7u);
         unsigned drv = dir[idx] & msk;
+        unsigned ni = i + 1;
+        unsigned next_drive = ni < nbits && (dir[ni >> 3] & (1u << (ni & 7u)));
 
-        /* Going from driving the request to sampling the ACK, SWD needs one
-         * turnaround clock for the bus handover. The host leaves only THIS
-         * turnaround out of its bit stream (it includes the sample->drive one
-         * itself), so insert a single released clock here, not consuming a
-         * stream bit, to align the ACK with the host's first sample bit. */
+        /* SWD needs one turnaround clock at the request->ACK (drive->sample)
+         * handover, which the host omits from its bit stream, so insert a
+         * released clock here to align the ACK with the host's first sample
+         * bit. That adds one physical clock; reclaim it at the matching
+         * sample->drive handover by not clocking the host's trailing-turnaround
+         * bit (a don't-care), so the DP sees a clean transfer and the next one
+         * is not shifted. */
         if (driving == 1 && !drv) {
             swd_io_dio_input();
             swd_io_clk_lo();
             swd_io_delay(d2);
             swd_io_clk_hi();
             swd_io_delay(d1);
+            debt = 1;
+        }
+        if (!drv && next_drive && debt) {   /* trailing Trn bit: skip, reclaim */
+            debt = 0;
+            continue;
         }
 
         if (drv) {
