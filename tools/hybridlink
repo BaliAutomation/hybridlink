@@ -16,7 +16,7 @@
                                       over USB and install the application;
                                       a protected ST bootloader stays and the
                                       application runs under it
-  hybridlink set-type st[link] | dap[link] | wch[link] [--serial SN]
+  hybridlink set-type st[link] | dap[link] | wch[link] | jlink [--serial SN]
                                       switch between ST-Link and CMSIS-DAP
                                       (DAPLink compatible) mode
   hybridlink set-version V2J49M36 | default | auto [--serial SN]
@@ -45,10 +45,12 @@ ST_VID = 0x0483
 ST_PIDS = (0x3748, 0x374A, 0x374B, 0x3752)
 DAP_IDS = ((0x0D28, 0x0204),)            # hybridlink in CMSIS-DAP mode
 WCH_IDS = ((0x1A86, 0x8010),)            # hybridlink in WCH-Link mode
-HL_IDS = DAP_IDS + WCH_IDS               # non-ST identities
+JLINK_IDS = ((0x1366, 0x0105),)          # hybridlink in J-Link mode
+HL_IDS = DAP_IDS + WCH_IDS + JLINK_IDS   # non-ST identities
 DFU_ID = "0483:3748"
-MODES = {"stlink": 0, "st": 0, "st-link": 0, "dap": 1, "daplink": 1, "cmsis-dap": 1, "wch": 2, "wchlink": 2}
-MODE_NAMES = {0: "ST-Link", 1: "CMSIS-DAP", 2: "WCH-Link"}
+MODES = {"stlink": 0, "st": 0, "st-link": 0, "dap": 1, "daplink": 1, "cmsis-dap": 1,
+         "wch": 2, "wchlink": 2, "jlink": 3, "j-link": 3}
+MODE_NAMES = {0: "ST-Link", 1: "CMSIS-DAP", 2: "WCH-Link", 3: "J-Link"}
 
 # vendor control requests of the hybridlink application (common/settings.h)
 HL_REQ_GET_VERSION = 0x01
