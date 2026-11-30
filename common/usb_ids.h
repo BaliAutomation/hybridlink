@@ -88,11 +88,25 @@
 #define WCH_USB_PRODUCT     "WCH-Link"
 #endif
 
+/* J-Link mode: SEGGER's VID/PID so SEGGER's host tools (J-Link Commander,
+ * JLinkGDBServer, STM32CubeIDE's J-Link path, Ozone) recognise it. The
+ * protocol is reimplemented from observed behaviour only; no SEGGER code or
+ * firmware is copied, and the strings stay hybridlink's. */
+#ifndef JLINK_USB_VID
+#define JLINK_USB_VID       0x1366
+#endif
+#ifndef JLINK_USB_PID
+#define JLINK_USB_PID       0x0105
+#endif
+#ifndef JLINK_USB_PRODUCT
+#define JLINK_USB_PRODUCT   "J-Link"
+#endif
+
 /* keep the string and the numbers in step; make dist / releases use the
  * string, the tool reads the numbers from the probe */
-#define HYBRIDLINK_VERSION  "0.8.2"
+#define HYBRIDLINK_VERSION  "0.9.0"
 #define HYBRIDLINK_VER_MAJOR 0
-#define HYBRIDLINK_VER_MINOR 8
-#define HYBRIDLINK_VER_PATCH 2
+#define HYBRIDLINK_VER_MINOR 9
+#define HYBRIDLINK_VER_PATCH 0
 
 #endif

@@ -313,6 +313,65 @@ void swd_raw_idle(unsigned cycles)
     }
 }
 
+/* Faithful per-bit SWD line sequence, as a J-Link EMU_HW_JTAG3 (0xcf) drives
+ * it: for each of nbits, dir[]=1 means the probe drives SWDIO with the out[]
+ * bit, dir[]=0 means the probe releases SWDIO and samples it into in[] (which
+ * may be NULL). Bit order LSB first within each byte. SWCLK is toggled once
+ * per bit with the same edge timing as write_bits/read_bits (data set up
+ * while SWCLK is low, sampled before the rising edge). The whole SWD state
+ * machine is owned by the host; this only moves bits on and off the wire. */
+void swd_raw_seq(const uint8_t *dir, const uint8_t *out, uint8_t *in,
+                 unsigned nbits)
+{
+    uint32_t d1 = delay >> 1, d2 = delay - d1;
+    int driving = -1;                       /* force the first direction set */
+    int debt = 0;                           /* owed turnaround clock to reclaim */
+
+    for (unsigned i = 0; i < nbits; i++) {
+        unsigned idx = i >> 3, msk = 1u << (i & 7u);
+        unsigned drv = dir[idx] & msk;
+        unsigned ni = i + 1;
+        unsigned next_drive = ni < nbits && (dir[ni >> 3] & (1u << (ni & 7u)));
+
+        /* SWD needs one turnaround clock at the request->ACK (drive->sample)
+         * handover, which the host omits from its bit stream, so insert a
+         * released clock here to align the ACK with the host's first sample
+         * bit. That adds one physical clock; reclaim it at the matching
+         * sample->drive handover by not clocking the host's trailing-turnaround
+         * bit (a don't-care), so the DP sees a clean transfer and the next one
+         * is not shifted. */
+        if (driving == 1 && !drv) {
+            swd_io_dio_input();
+            swd_io_clk_lo();
+            swd_io_delay(d2);
+            swd_io_clk_hi();
+            swd_io_delay(d1);
+            debt = 1;
+        }
+        if (!drv && next_drive && debt) {   /* trailing Trn bit: skip, reclaim */
+            debt = 0;
+            continue;
+        }
+
+        if (drv) {
+            swd_io_dio_set(out[idx] & msk ? 1u : 0u);   /* ODR before OE */
+            if (driving != 1) { swd_io_dio_output(); driving = 1; }
+        } else if (driving != 0) {
+            swd_io_dio_input();
+            driving = 0;
+        }
+
+        swd_io_clk_lo();
+        swd_io_delay(d2);
+        if (!drv && in) {
+            if (swd_io_dio_get()) in[idx] |= (uint8_t)msk;
+            else                  in[idx] &= (uint8_t)~msk;
+        }
+        swd_io_clk_hi();
+        swd_io_delay(d1);
+    }
+}
+
 void swd_invalidate(void)
 {
     select_valid = false;

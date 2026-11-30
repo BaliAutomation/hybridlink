@@ -11,11 +11,17 @@
 #include "settings.h"
 #include "stlink.h"
 #include "dap.h"
+#include "jlink.h"
+#if WCH
 #include "wch.h"
+#endif
 
 void stlink_usb_task(void);
 void dap_usb_task(void);
+void jlink_usb_task(void);
+#if WCH
 void wch_usb_task(void);
+#endif
 void vcp_init(void);
 void vcp_task(void);
 
@@ -36,11 +42,20 @@ int main(void)
     hal_init();
     settings_init();
     enum probe_mode mode = settings_mode();
-    bool dap = mode == MODE_DAP, wch = mode == MODE_WCH;
+    bool dap = mode == MODE_DAP, jl = mode == MODE_JLINK;
+#if WCH
+    bool wch = mode == MODE_WCH;
+#else
+    const bool wch = false;                 /* WCH-Link mode not built in */
+#endif
     if (dap)
         dap_init();
+#if WCH
     else if (wch)
         wch_init();
+#endif
+    else if (jl)
+        jlink_init();
     else
         stlink_init();
     vcp_init();
@@ -56,8 +71,12 @@ int main(void)
         tud_task();
         if (dap)
             dap_usb_task();
+#if WCH
         else if (wch)
             wch_usb_task();
+#endif
+        else if (jl)
+            jlink_usb_task();
         else
             stlink_usb_task();
         vcp_task();
@@ -65,7 +84,7 @@ int main(void)
         enum settings_restart r = settings_restart_requested();
         if (r != RESTART_NONE)
             restart(r == RESTART_DFU);
-        if (!dap && !wch && stlink_bootloader_requested())
+        if (!dap && !wch && !jl && stlink_bootloader_requested())
             restart(true);
     }
 }

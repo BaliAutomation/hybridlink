@@ -26,14 +26,20 @@
 
 extern const usbd_class_driver_t stlink_driver;
 extern const usbd_class_driver_t dap_driver;
+extern const usbd_class_driver_t jlink_driver;
+#if WCH
 extern const usbd_class_driver_t wch_driver;
+#endif
 
 const usbd_class_driver_t *usbd_app_driver_get_cb(uint8_t *count)
 {
     *count = 1;
     switch (settings_mode()) {
     case MODE_DAP: return &dap_driver;
+#if WCH
     case MODE_WCH: return &wch_driver;
+#endif
+    case MODE_JLINK: return &jlink_driver;
     default:       return &stlink_driver;
     }
 }
@@ -74,6 +80,7 @@ static const tusb_desc_device_t dap_dev = {
     .bNumConfigurations = 1,
 };
 
+#if WCH
 static const tusb_desc_device_t wch_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
@@ -90,12 +97,33 @@ static const tusb_desc_device_t wch_dev = {
     .iSerialNumber      = 3,
     .bNumConfigurations = 1,
 };
+#endif
+
+static const tusb_desc_device_t jlink_dev = {
+    .bLength            = sizeof(tusb_desc_device_t),
+    .bDescriptorType    = TUSB_DESC_DEVICE,
+    .bcdUSB             = 0x0200,
+    .bDeviceClass       = TUSB_CLASS_MISC,
+    .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol    = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0    = CFG_TUD_ENDPOINT0_SIZE,
+    .idVendor           = JLINK_USB_VID,
+    .idProduct          = JLINK_USB_PID,
+    .bcdDevice          = 0x0100,
+    .iManufacturer      = 1,
+    .iProduct           = 2,
+    .iSerialNumber      = 3,
+    .bNumConfigurations = 1,
+};
 
 const uint8_t *tud_descriptor_device_cb(void)
 {
     switch (settings_mode()) {
     case MODE_DAP: return (const uint8_t *)&dap_dev;
+#if WCH
     case MODE_WCH: return (const uint8_t *)&wch_dev;
+#endif
+    case MODE_JLINK: return (const uint8_t *)&jlink_dev;
     default:       return (const uint8_t *)&stlink_dev;
     }
 }
@@ -142,6 +170,7 @@ static const uint8_t dap_cfg[] = {
 };
 TU_VERIFY_STATIC(sizeof(dap_cfg) == DAP_CONFIG_LEN, "config length");
 
+#if WCH
 #define WCH_IF_LEN (9 + 4 * 7)
 #define WCH_CONFIG_LEN (TUD_CONFIG_DESC_LEN + WCH_IF_LEN + TUD_CDC_DESC_LEN)
 
@@ -155,13 +184,29 @@ static const uint8_t wch_cfg[] = {
     VCP_DESC(6, 7, 64),
 };
 TU_VERIFY_STATIC(sizeof(wch_cfg) == WCH_CONFIG_LEN, "config length");
+#endif
+
+#define JLINK_IF_LEN (9 + 2 * 7)
+#define JLINK_CONFIG_LEN (TUD_CONFIG_DESC_LEN + JLINK_IF_LEN + TUD_CDC_DESC_LEN)
+
+static const uint8_t jlink_cfg[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, JLINK_CONFIG_LEN, 0x80, USB_MAX_POWER_MA),
+    9, TUSB_DESC_INTERFACE, ITF_JLINK, 0, 2, 0xFF, 0xFF, 0xFF, 4,
+    7, TUSB_DESC_ENDPOINT, EP_JLINK_OUT, TUSB_XFER_BULK, U16_TO_U8S_LE(64), 0,
+    7, TUSB_DESC_ENDPOINT, EP_JLINK_IN,  TUSB_XFER_BULK, U16_TO_U8S_LE(64), 0,
+    VCP_DESC(6, 7, 64),
+};
+TU_VERIFY_STATIC(sizeof(jlink_cfg) == JLINK_CONFIG_LEN, "config length");
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
     switch (settings_mode()) {
     case MODE_DAP: return dap_cfg;
+#if WCH
     case MODE_WCH: return wch_cfg;
+#endif
+    case MODE_JLINK: return jlink_cfg;
     default:       return stlink_cfg;
     }
 }
@@ -241,13 +286,20 @@ static const char *const stlink_strings[] = {
     "ST-Link mass storage", "ST-Link VCP Ctrl", "ST-Link VCP Data",
 };
 
+#if WCH
 static const char *const wch_strings[] = {
     NULL, STLINK_USB_MANUFACTURER, WCH_USB_PRODUCT, NULL, "WCH-Link",
     NULL, "hybridlink VCP Ctrl", "hybridlink VCP Data",
 };
+#endif
 
 static const char *const dap_strings[] = {
     NULL, DAP_USB_MANUFACTURER, DAP_USB_PRODUCT, NULL, "CMSIS-DAP v2",
+    NULL, "hybridlink VCP Ctrl", "hybridlink VCP Data",
+};
+
+static const char *const jlink_strings[] = {
+    NULL, DAP_USB_MANUFACTURER, JLINK_USB_PRODUCT, NULL, "J-Link",
     NULL, "hybridlink VCP Ctrl", "hybridlink VCP Data",
 };
 
@@ -255,7 +307,10 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     static uint16_t buf[33];
     const char *const *strings = settings_mode() == MODE_DAP ? dap_strings
+#if WCH
                                : settings_mode() == MODE_WCH ? wch_strings
+#endif
+                               : settings_mode() == MODE_JLINK ? jlink_strings
                                : stlink_strings;
     (void)langid;
     if (index == 0) {
@@ -265,6 +320,11 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     }
     if (index == 3) {
         char sn[25];
+        if (settings_mode() == MODE_JLINK) {
+            /* J-Link tools parse the iSerial as a decimal J-Link serial */
+            usb_jlink_serial_string(sn);
+            return usb_string_desc(buf, 32, sn);
+        }
         usb_serial_string(sn);
         return usb_string_desc(buf, 32, sn);
     }

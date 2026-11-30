@@ -3,13 +3,15 @@
 #define USB_DESC_H
 
 /* both modes: debug interface 0, CDC ACM on interfaces 1 and 2 */
-enum { ITF_STLINK = 0, ITF_DAP = 0, ITF_WCH = 0, ITF_CDC_CTRL = 1, ITF_CDC_DATA = 2 };
+enum { ITF_STLINK = 0, ITF_DAP = 0, ITF_WCH = 0, ITF_JLINK = 0, ITF_CDC_CTRL = 1, ITF_CDC_DATA = 2 };
 
 #define EP_STLINK_IN    0x81
 #define EP_STLINK_OUT   0x01
 #define EP_TRACE_IN     0x82
 #define EP_DAP_OUT      0x01
 #define EP_DAP_IN       0x81
+#define EP_JLINK_OUT    0x01
+#define EP_JLINK_IN     0x81
 /* WCH-Link: the genuine link has 64-byte command endpoints. Requests are
  * at most 11 bytes and replies 20, so 16 is enough (a 20-byte reply is
  * one full and one short packet); the PMA space goes to the VCP instead,

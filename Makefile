@@ -32,8 +32,17 @@ ST_COMPAT ?= 1
 # hybridlink images)
 DFU_UPLOAD_ANY ?= 0
 RVSWD_RAW ?= 0
+# WCH ?= 1 builds the WCH-Link / CH32 RISC-V mode (app/wch*.c, rvswd*.c,
+# rvdm.c); it is kept out of the default build to save flash. RVSWD_RAW needs
+# WCH=1.
+WCH ?= 0
+WCH_SRC := app/wch.c app/wch_usb.c app/wch_flash.c \
+           app/rvswd.c app/rvswd_raw.c app/rvdm.c
 BOOT_SRC := $(wildcard bootloader/*.c) $(COMMON_SRC) $(TUSB_SRC) $(TUSB)/class/dfu/dfu_device.c
 APP_SRC  := $(wildcard app/*.c) $(COMMON_SRC) $(TUSB_SRC) $(TUSB)/class/cdc/cdc_device.c
+ifeq ($(WCH),0)
+APP_SRC := $(filter-out $(WCH_SRC),$(APP_SRC))
+endif
 
 BOOT_OBJ := $(patsubst %.c,$(BUILD)/bootloader/%.o,$(BOOT_SRC))
 APP_OBJ  := $(patsubst %.c,$(BUILD)/app/%.o,$(APP_SRC))
@@ -48,7 +57,7 @@ $(BUILD)/bootloader/%.o: %.c
 
 $(BUILD)/app/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Iapp -DRVSWD_RAW=$(RVSWD_RAW) -MMD -c $< -o $@
+	$(CC) $(CFLAGS) -Iapp -DRVSWD_RAW=$(RVSWD_RAW) -DWCH=$(WCH) -MMD -c $< -o $@
 
 # bootloader installer: an application that embeds bootloader.bin
 INST_OBJ := $(patsubst %,$(BUILD)/installer/%.o,$(basename $(PORT_INSTALLER_SRC)))

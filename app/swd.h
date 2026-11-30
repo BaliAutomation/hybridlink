@@ -44,6 +44,9 @@ unsigned swd_raw_transfer(unsigned req, uint32_t *data);
 void     swd_raw_write_noack(unsigned req, uint32_t data);
 void     swd_raw_out(const uint8_t *data, unsigned bits);   /* LSB first */
 void     swd_raw_in(uint8_t *data, unsigned bits);
+/* faithful per-bit line sequence (J-Link cf): dir 1=drive out, 0=sample in */
+void     swd_raw_seq(const uint8_t *dir, const uint8_t *out, uint8_t *in,
+                     unsigned nbits);
 void     swd_raw_idle(unsigned cycles);
 void     swd_invalidate(void);
 
