@@ -16,6 +16,10 @@
  *  - a response of whole USB packets shorter than a DAP packet is followed
  *    by a zero length packet, as hosts read up to a DAP packet or more.
  *
+ * A DAP_TransferBlock write that comes while nothing else is queued is
+ * written over SWD as its data arrives, rather than once the whole
+ * request is in; its response still follows the whole request.
+ *
  * The request queue and the response live in the shared probe buffer.
  *
  * SPDX-License-Identifier: MIT
@@ -25,6 +29,7 @@
 #include "device/usbd_pvt.h"
 #include "dap.h"
 #include "hal.h"
+#include "led.h"
 #include "probe_buf.h"
 #include "usb_desc.h"
 
@@ -48,6 +53,7 @@ static uint32_t rx_last;            /* hal_millis() at its last whole packet */
 static bool stage_held;             /* a USB packet waits for a free request slot */
 static uint32_t stage_len;
 static bool zlp_owed;
+static bool streaming;              /* the request at tail is a block write in progress */
 
 static void arm_out(void)
 {
@@ -77,6 +83,11 @@ static void take_packet(uint32_t n)
         n = DAP_PACKET_SIZE - rx_len;
     memcpy(REQ(head) + rx_len, STAGE, n);
     rx_len += n;
+    /* nothing queued before it: a block write may start right away */
+    if (!streaming && !used && rx_len >= 5 && dap_block_write_begin(REQ(head), rx_len)) {
+        streaming = true;
+        led_host();
+    }
     if (n < USB_PKT || rx_len >= DAP_PACKET_SIZE)
         request_done();
     else
@@ -98,6 +109,7 @@ static void reset_state(void)
     out_armed = false;
     stage_held = false;
     zlp_owed = false;
+    streaming = false;
     head = tail = used = 0;
     rx_len = 0;
 }
@@ -186,9 +198,21 @@ void dap_usb_task(void)
      * that came during a long command has been taken already. */
     if (rx_len && out_armed && hal_millis() - rx_last >= RX_QUIET_MS)
         request_done();
-    if (!used || usbd_edpt_busy(rhport_used, EP_DAP_IN))
-        return;
-    uint32_t n = dap_execute(REQ(tail), req_len[tail], RESP);
+    uint32_t n;
+    if (streaming) {
+        if (!used) {                    /* still arriving: write what is in */
+            dap_block_write_run(REQ(tail), rx_len);
+            return;
+        }
+        if (usbd_edpt_busy(rhport_used, EP_DAP_IN))
+            return;
+        n = dap_block_write_end(REQ(tail), req_len[tail], RESP);
+        streaming = false;
+    } else {
+        if (!used || usbd_edpt_busy(rhport_used, EP_DAP_IN))
+            return;
+        n = dap_execute(REQ(tail), req_len[tail], RESP);
+    }
     tail = (tail + 1) % DAP_PACKET_COUNT;
     used--;
     if (stage_held) {

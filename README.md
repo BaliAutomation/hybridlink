@@ -126,8 +126,11 @@ allowed 15. A request ends with a short or zero-length USB packet or a full
 DAP packet; hosts that write a request of whole USB packets without a
 zero-length packet (probe-rs, rarely) get it executed after 3 ms of
 silence. A response of whole USB packets is followed by a zero-length
-packet. The request queue and the response use the same RAM as ST-Link
-mode's transfer buffer ([app/probe_buf.c](app/probe_buf.c)), as one boot
+packet. A `DAP_TransferBlock` write that arrives with nothing queued
+before it is written over SWD while the rest of it is still coming in;
+its response follows the whole request as usual (a block read cannot be
+sent early, as its response starts with the count and ACK). The request
+queue and the response use the same RAM as ST-Link mode's transfer buffer ([app/probe_buf.c](app/probe_buf.c)), as one boot
 runs one mode.
 
 `0D28:0204` is the DAPLink identity, kept so existing udev rules and tool

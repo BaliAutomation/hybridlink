@@ -6,6 +6,7 @@
 #ifndef DAP_H
 #define DAP_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* DAP packets larger than the 64 byte USB packets: one DAP_TransferBlock
@@ -19,5 +20,12 @@
 void     dap_init(void);
 /* executes one request packet, returns the response length */
 uint32_t dap_execute(const uint8_t *req, uint32_t req_len, uint8_t *resp);
+
+/* a DAP_TransferBlock write executed while its request is still arriving:
+ * begin once the 5 byte header is in (false: not such a request), run
+ * whenever more has come, end with the whole request for the response */
+bool     dap_block_write_begin(const uint8_t *req, uint32_t have);
+void     dap_block_write_run(const uint8_t *req, uint32_t have);
+uint32_t dap_block_write_end(const uint8_t *req, uint32_t req_len, uint8_t *resp);
 
 #endif
