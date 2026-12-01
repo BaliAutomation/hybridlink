@@ -272,6 +272,7 @@ void swd_calibrate(void)
 
 unsigned swd_raw_transfer(unsigned req, uint32_t *data)
 {
+    tar_valid = false;                  /* may write TAR or another AP */
     swd_io_dio_output();
     return transfer(req, data);
 }
@@ -280,6 +281,7 @@ void swd_raw_write_noack(unsigned req, uint32_t data)
 {
     unsigned r = 0x81u | ((req & 0xFu) << 1) | (parity32(req & 0xFu) << 5);
 
+    tar_valid = false;
     swd_io_dio_output();
     write_bits(r, 8);
     swd_io_dio_input();

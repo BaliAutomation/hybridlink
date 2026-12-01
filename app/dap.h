@@ -24,6 +24,13 @@ uint32_t dap_execute(const uint8_t *req, uint32_t req_len, uint8_t *resp);
 /* a DAP_TransferBlock write executed while its request is still arriving:
  * begin once the 5 byte header is in (false: not such a request), run
  * whenever more has come, end with the whole request for the response */
+/* length of the request starting at req, from its first have bytes:
+ * DAP_LEN_MORE when more bytes are needed to tell, DAP_LEN_UNKNOWN for a
+ * command whose length is not known (it may exceed have) */
+#define DAP_LEN_MORE        0u
+#define DAP_LEN_UNKNOWN     0xFFFFFFFFu
+uint32_t dap_request_len(const uint8_t *req, uint32_t have);
+
 bool     dap_block_write_begin(const uint8_t *req, uint32_t have);
 void     dap_block_write_run(const uint8_t *req, uint32_t have);
 uint32_t dap_block_write_end(const uint8_t *req, uint32_t req_len, uint8_t *resp);

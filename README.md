@@ -127,10 +127,11 @@ the VCP. The command processor is written from the published protocol
 
 DAP packets are 1024 bytes (4 queued), carried in 64-byte USB packets: one
 `DAP_TransferBlock` moves up to 254 words, where 64-byte DAP packets
-allowed 15. A request ends with a short or zero-length USB packet or a full
-DAP packet; hosts that write a request of whole USB packets without a
-zero-length packet (probe-rs, rarely) get it executed after 3 ms of
-silence. A response of whole USB packets is followed by a zero-length
+allowed 15. A request ends where its own length says (hosts such as
+OpenOCD queue requests back to back without zero-length packets);
+padding after it is skipped. A request of an unknown command ends with a
+short or zero-length USB packet, a full DAP packet or 3 ms of silence. A
+response of whole USB packets is followed by a zero-length
 packet. A `DAP_TransferBlock` write that arrives with nothing queued
 before it is written over SWD while the rest of it is still coming in;
 its response follows the whole request as usual (a block read cannot be

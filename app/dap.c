@@ -591,6 +591,111 @@ static uint32_t execute_one(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_
     }
 }
 
+/* ---- request length ------------------------------------------------------
+ * Where a request ends, from its content, for the USB transport: hosts that
+ * queue requests send them back to back. */
+
+/* SWD_Sequence / JTAG_Sequence: count, then per sequence an info byte and,
+ * for output (always for JTAG), the data bytes */
+static uint32_t seq_len(const uint8_t *q, uint32_t have, bool jtag)
+{
+    if (have < 2)
+        return DAP_LEN_MORE;
+    uint32_t p = 2;
+    for (unsigned n = q[1]; n; n--) {
+        if (p >= have)
+            return DAP_LEN_MORE;
+        uint8_t info = q[p++];
+        unsigned bits = (info & 0x3F) ? (info & 0x3F) : 64;
+        if (jtag || !(info & 0x80))
+            p += (bits + 7) / 8;
+    }
+    return p;
+}
+
+static uint32_t command_len(const uint8_t *q, uint32_t have)
+{
+    if (have < 1)
+        return DAP_LEN_MORE;
+    switch (q[0]) {
+    case ID_DISCONNECT:
+    case ID_TRANSFER_ABORT:
+    case ID_RESET_TARGET:
+    case ID_SWO_STATUS:
+        return 1;
+    case ID_INFO:
+    case ID_CONNECT:
+    case ID_SWD_CONFIGURE:
+    case ID_JTAG_IDCODE:
+    case ID_SWO_TRANSPORT:
+    case ID_SWO_MODE:
+    case ID_SWO_CONTROL:
+    case ID_SWO_EXT_STATUS:
+        return 2;
+    case ID_HOST_STATUS:
+    case ID_DELAY:
+    case ID_SWO_DATA:
+        return 3;
+    case ID_SWJ_CLOCK:
+    case ID_SWO_BAUDRATE:
+        return 5;
+    case ID_TRANSFER_CONFIG:
+    case ID_WRITE_ABORT:
+        return 6;
+    case ID_SWJ_PINS:
+        return 7;
+    case ID_SWJ_SEQUENCE:
+        if (have < 2)
+            return DAP_LEN_MORE;
+        return 2u + ((q[1] ? q[1] : 256u) + 7u) / 8u;
+    case ID_JTAG_CONFIGURE:
+        return have < 2 ? DAP_LEN_MORE : 2u + q[1];
+    case ID_SWD_SEQUENCE:
+        return seq_len(q, have, false);
+    case ID_JTAG_SEQUENCE:
+        return seq_len(q, have, true);
+    case ID_TRANSFER: {
+        if (have < 3)
+            return DAP_LEN_MORE;
+        uint32_t p = 3;
+        for (unsigned n = q[2]; n; n--) {
+            if (p >= have)
+                return DAP_LEN_MORE;
+            uint8_t rq = q[p++];
+            if (!(rq & XFER_RnW) || (rq & XFER_MATCH_VALUE))
+                p += 4;
+        }
+        return p;
+    }
+    case ID_TRANSFER_BLOCK:
+        if (have < 5)
+            return DAP_LEN_MORE;
+        return 5u + ((q[4] & XFER_RnW) ? 0u : 4u * get16(q + 2));
+    default:
+        return DAP_LEN_UNKNOWN;
+    }
+}
+
+uint32_t dap_request_len(const uint8_t *req, uint32_t have)
+{
+    if (have < 1)
+        return DAP_LEN_MORE;
+    if (req[0] != ID_EXECUTE_COMMANDS && req[0] != ID_QUEUE_COMMANDS)
+        return command_len(req, have);
+    if (have < 2)
+        return DAP_LEN_MORE;
+    uint32_t p = 2;
+    for (unsigned n = req[1]; n; n--) {
+        if (p >= have)
+            return DAP_LEN_MORE;
+        uint32_t len = command_len(req + p, have - p);
+        if (len == DAP_LEN_MORE || len == DAP_LEN_UNKNOWN)
+            return len;
+        p += len;
+    }
+    return p;
+}
+
 uint32_t dap_execute(const uint8_t *req, uint32_t req_len, uint8_t *resp)
 {
     if (req_len == 0)

@@ -7,12 +7,17 @@
  *
  * DAP packets are larger than the 64 byte USB packets, so one request or
  * response takes several USB packets:
- *  - a request is received USB packet by USB packet and ends with a short
- *    packet, a zero length packet or a full DAP packet. Hosts that write
- *    exactly the request (probe-rs) send no zero length packet after one
- *    of whole USB packets: such a request ends once no further packet has
- *    come for a few ms while the endpoint was ready for one. Hosts that
- *    pad requests to the DAP packet size keep the packets coming.
+ *  - a request is received USB packet by USB packet and ends once it is
+ *    complete by its own length (dap_request_len()). Hosts that queue
+ *    requests (OpenOCD) write exactly the request, without a zero length
+ *    packet after one of whole USB packets, and the next request follows
+ *    at once. After a complete request, the rest of its USB packet and
+ *    any following zero bytes or zero length packet are padding (pyOCD
+ *    adds a zero byte to a request of whole USB packets, other hosts pad
+ *    with zeros); a packet that is not all zeros starts the next request.
+ *  - a request whose length cannot be told (unknown commands) ends with a
+ *    short packet, a zero length packet, a full DAP packet, or once no
+ *    further packet has come for a few ms while the endpoint was ready.
  *  - a response of whole USB packets shorter than a DAP packet is followed
  *    by a zero length packet, as hosts read up to a DAP packet or more.
  *
@@ -54,6 +59,8 @@ static bool stage_held;             /* a USB packet waits for a free request slo
 static uint32_t stage_len;
 static bool zlp_owed;
 static bool streaming;              /* the request at tail is a block write in progress */
+static uint32_t xfer_len;           /* bytes of the current USB transfer */
+static bool pad_maybe;              /* a request ended within a USB transfer that may go on */
 
 static void arm_out(void)
 {
@@ -63,35 +70,72 @@ static void arm_out(void)
         out_armed = true;
 }
 
-static void request_done(void)
+static void request_done(uint32_t len)
 {
-    req_len[head] = (uint16_t)rx_len;
+    req_len[head] = (uint16_t)len;
     head = (head + 1) % DAP_PACKET_COUNT;
     used++;
     rx_len = 0;
 }
 
+static bool all_zero(const uint8_t *p, uint32_t n)
+{
+    while (n--)
+        if (*p++)
+            return false;
+    return true;
+}
+
 /* append a USB packet of n bytes from STAGE to the request being received */
 static void take_packet(uint32_t n)
 {
+    if (pad_maybe) {
+        /* a request ended while its USB transfer may go on: zeros or a zero
+         * length packet are padding of that transfer, anything else is the
+         * next request (no request is all zeros) */
+        if (all_zero(STAGE, n)) {
+            xfer_len += n;
+            if (n < USB_PKT || xfer_len >= DAP_PACKET_SIZE) {
+                pad_maybe = false;
+                xfer_len = 0;
+            }
+            return;
+        }
+        pad_maybe = false;
+        xfer_len = 0;
+    }
     if (n == 0) {                       /* zero length packet */
         if (rx_len)
-            request_done();
+            request_done(rx_len);
+        xfer_len = 0;
         return;
     }
     if (n > DAP_PACKET_SIZE - rx_len)
         n = DAP_PACKET_SIZE - rx_len;
     memcpy(REQ(head) + rx_len, STAGE, n);
     rx_len += n;
+    xfer_len += n;
     /* nothing queued before it: a block write may start right away */
     if (!streaming && !used && rx_len >= 5 && dap_block_write_begin(REQ(head), rx_len)) {
         streaming = true;
         led_host();
     }
-    if (n < USB_PKT || rx_len >= DAP_PACKET_SIZE)
-        request_done();
-    else
+    bool xfer_end = n < USB_PKT || xfer_len >= DAP_PACKET_SIZE;
+    uint32_t need = dap_request_len(REQ(head), rx_len);
+    if (need != DAP_LEN_MORE && need != DAP_LEN_UNKNOWN && rx_len >= need) {
+        /* complete by its own length: hosts that queue requests (OpenOCD)
+         * send the next one right after, with no zero length packet */
+        request_done(need);
+        if (xfer_end)
+            xfer_len = 0;
+        else
+            pad_maybe = true;
+    } else if (xfer_end) {
+        request_done(rx_len);
+        xfer_len = 0;
+    } else {
         rx_last = hal_millis();
+    }
 }
 
 static void drv_init(void)
@@ -112,6 +156,8 @@ static void reset_state(void)
     streaming = false;
     head = tail = used = 0;
     rx_len = 0;
+    xfer_len = 0;
+    pad_maybe = false;
 }
 
 static void drv_reset(uint8_t rhport)
@@ -196,8 +242,10 @@ void dap_usb_task(void)
     /* whole packets, then nothing although the endpoint was ready: the host
      * wrote exactly the request. tud_task() ran just before, so a packet
      * that came during a long command has been taken already. */
-    if (rx_len && out_armed && hal_millis() - rx_last >= RX_QUIET_MS)
-        request_done();
+    if (rx_len && out_armed && hal_millis() - rx_last >= RX_QUIET_MS) {
+        request_done(rx_len);
+        xfer_len = 0;
+    }
     uint32_t n;
     if (streaming) {
         if (!used) {                    /* still arriving: write what is in */
