@@ -52,10 +52,22 @@ static inline void put32(uint8_t *p, uint32_t v)
 
 /* divisor values used by host tools (ST-Link SWD_SET_FREQ table):
  * 0 = 4 MHz, 1 = 1.8 MHz, 2 = 1.2 MHz, 3 = 950 kHz ... 798 = 5 kHz,
- * i.e. about 3.6 MHz / (div + 1) */
+ * the clocks host tools assume for them (OpenOCD's and probe-rs' table);
+ * other divisors fall back to about 3.6 MHz / (div + 1). The SWD clock is
+ * the nearest one the port can do, as ST's firmware runs at the nominal
+ * clock rather than below it */
+static const struct { uint16_t div, khz; } swd_freq[] = {
+    { 0, 4000 }, { 1, 1800 }, { 2, 1200 }, { 3, 950 }, { 7, 480 }, { 15, 240 },
+    { 31, 125 }, { 40, 100 }, { 79, 50 }, { 158, 25 }, { 265, 15 }, { 798, 5 },
+};
+
 static void set_swd_divisor(uint16_t div)
 {
-    swd_set_clock(div == 0 ? 4000000u : 3600000u / (div + 1u));
+    uint32_t hz = 3600000u / (div + 1u);
+    for (unsigned i = 0; i < sizeof(swd_freq) / sizeof(swd_freq[0]); i++)
+        if (swd_freq[i].div == div)
+            hz = swd_freq[i].khz * 1000u;
+    swd_set_clock_near(hz);
 }
 
 /* ---- Cortex-M helpers ------------------------------------------------- */
@@ -308,7 +320,8 @@ void stlink_mem_out(const uint8_t *c, uint32_t off, const uint8_t *buf, uint32_t
     n &= ~(uint32_t)(size - 1u);
     mem_select(c);
     if (n)
-        last_status = mem_write(get32(c + 2) + (inc ? off : 0), buf, n, size, inc);
+        last_status = mem_write_part(get32(c + 2) + (inc ? off : 0), buf, n, size, inc,
+                                     off + n >= get16(c + 6));
 }
 
 /* ---- debug command set ------------------------------------------------- */

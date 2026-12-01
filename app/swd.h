@@ -33,6 +33,8 @@ uint8_t  swd_clear_errors(void);
 
 /* SWD clock in Hz (rounded down to what the port can do) */
 void     swd_set_clock(uint32_t hz);
+/* SWD clock closest to hz, possibly a little above it */
+void     swd_set_clock_near(uint32_t hz);
 
 /* raw access for protocol layers that drive SWD themselves (CMSIS-DAP).
  * req bits: 0 APnDP, 1 RnW, 2..3 A[3:2]; returns the ACK (SWD_ACK_* or
@@ -61,6 +63,10 @@ uint8_t  mem_read32(uint32_t addr, uint32_t *val);
 uint8_t  mem_write32(uint32_t addr, uint32_t val);
 uint8_t  mem_read(uint32_t addr, uint8_t *buf, uint32_t len, unsigned size, bool inc);
 uint8_t  mem_write(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size, bool inc);
+/* one piece of a larger write: unless last, the final write is not waited
+ * for, the next piece's first write reports its result */
+uint8_t  mem_write_part(uint32_t addr, const uint8_t *buf, uint32_t len, unsigned size,
+                        bool inc, bool last);
 uint32_t mem_fault_addr(void);
 
 #endif

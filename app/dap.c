@@ -239,6 +239,51 @@ static uint32_t cmd_transfer(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32
     return ((uint32_t)(p - q) << 16) | (uint32_t)(out - r);
 }
 
+/* DAP_TransferBlock writes in steps, so that they can run while the rest of
+ * the request is still arriving (dap_usb.c) */
+static struct {
+    unsigned count, done, ack;
+    uint8_t rq;
+} bw;
+
+bool dap_block_write_begin(const uint8_t *q, uint32_t have)
+{
+    if (have < 5 || q[0] != ID_TRANSFER_BLOCK || (q[4] & XFER_RnW))
+        return false;
+    bw.count = get16(q + 2);
+    bw.done = 0;
+    bw.ack = SWD_ACK_OK;
+    bw.rq = q[4];
+    return true;
+}
+
+/* the words of q[0..have) not written yet */
+void dap_block_write_run(const uint8_t *q, uint32_t have)
+{
+    while (bw.ack == SWD_ACK_OK && bw.done < bw.count && 5u + 4u * (bw.done + 1u) <= have) {
+        uint32_t v = get32(q + 5 + 4u * bw.done);
+        bw.ack = xfer(bw.rq, &v);
+        if (bw.ack != SWD_ACK_OK)
+            break;
+        bw.done++;
+    }
+}
+
+/* the rest of the request (len bytes in all), then the response */
+uint32_t dap_block_write_end(const uint8_t *q, uint32_t len, uint8_t *r)
+{
+    uint32_t v;
+    dap_block_write_run(q, len);
+    unsigned ack = bw.ack;
+    if (ack == SWD_ACK_OK && bw.done)
+        ack = xfer(DP_RDBUFF_REQ, &v);
+    swd_invalidate();
+    r[0] = ID_TRANSFER_BLOCK;
+    put16(r + 1, (uint16_t)bw.done);
+    r[3] = ack_resp(ack);
+    return 4;
+}
+
 /* DAP_TransferBlock */
 static uint32_t cmd_transfer_block(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_t rmax)
 {
@@ -251,6 +296,13 @@ static uint32_t cmd_transfer_block(const uint8_t *q, uint32_t qlen, uint8_t *r, 
     if (qlen < 5) {
         count = 0;
         p = end;
+    } else if (!(rq & XFER_RnW)) {
+        dap_block_write_begin(q, qlen);
+        uint32_t made = dap_block_write_end(q, qlen, r);
+        p = q + 5 + 4u * count;
+        if (p > end)
+            p = end;
+        return ((uint32_t)(p - q) << 16) | made;
     }
     if (rq & XFER_RnW) {
         if (count && (rq & XFER_APnDP)) {
@@ -267,17 +319,6 @@ static uint32_t cmd_transfer_block(const uint8_t *q, uint32_t qlen, uint8_t *r, 
             put32(out, v); out += 4;
             done++;
         }
-    } else {
-        while (done < count && p + 4 <= end) {
-            v = get32(p); p += 4;
-            ack = xfer(rq, &v);
-            if (ack != SWD_ACK_OK)
-                break;
-            done++;
-        }
-        if (ack == SWD_ACK_OK && done)
-            ack = xfer(DP_RDBUFF_REQ, &v);
-        p = q + 5 + 4u * count;
     }
     swd_invalidate();
     r[0] = ID_TRANSFER_BLOCK;
@@ -521,8 +562,10 @@ static uint32_t execute_one(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_
 
     case ID_SWO_DATA: {
         uint32_t max = get16(q + 1), n = 0;
-        if (max > rmax - 4)
-            max = rmax - 4;
+        /* short of a whole DAP packet: such a response would need a zero
+         * length packet for some hosts and must not get one for others */
+        if (max > rmax - 5)
+            max = rmax - 5;
         while (n < max) {
             const uint8_t *p;
             uint32_t c = hal_swo_peek(&p);
