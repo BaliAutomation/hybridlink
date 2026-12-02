@@ -378,14 +378,24 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
         put32(r, idcode);
         return 4;
 
-    case DBG_APIV2_READ_IDCODES:
-        st = idcode ? STLINK_OK : STLINK_SWD_DP_ERROR;
-        if (!idcode && swd_connect(&idcode) == STLINK_OK && mem_ap_init(0) == STLINK_OK)
-            st = STLINK_OK;
+    case DBG_APIV2_READ_IDCODES: {
+        /* Hosts that left the probe in debug mode (st-info, st-flash) send
+         * this instead of ENTER on their next run. The target may have been
+         * swapped since (Streamline blades), and the new one's DP is still
+         * in JTAG mode and powered down: ask the target, and connect again
+         * unless the same, powered up DP answers. */
+        uint32_t id = 0, cs = 0;
+        if (!idcode || dp_read(0x00, &id) != STLINK_OK || id != idcode ||
+            dp_read(0x04, &cs) != STLINK_OK || (cs & 0xA0000000u) != 0xA0000000u) {
+            idcode = 0;
+            if (swd_connect(&id) == STLINK_OK && mem_ap_init(0) == STLINK_OK)
+                idcode = id;
+        }
         memset(r, 0, 12);
-        r[0] = st;
+        r[0] = idcode ? STLINK_OK : STLINK_SWD_DP_ERROR;
         put32(r + 4, idcode);
         return 12;
+    }
 
     case DBG_GETSTATUS:
         st = mem_read32(DHCSR, &v);
