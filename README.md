@@ -662,6 +662,12 @@ Tested on a Jolt Connect against an STM32F407:
   step, hardware breakpoint, 64 KiB RAM write, verify and read back;
   on an STM32H723 (several access ports) as well since 0.6.0
 * stlink (st-info / st-flash): probe, read 512 KiB, write + verify
+* STM32H562 and STM32C551 (core on access port 1) since 0.9.2:
+  STM32CubeProgrammer 2.24 connect, read, halt, core registers, program +
+  verify, mass erase; st-info / st-flash
+* target swapped while the probe stays powered (Streamline blades,
+  H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
+  target without a replug of the probe
 * bootloader: app -> DFU switch, dfu-util download/upload, return to app
 * ST-LinkUpgrade 3.17.11: installs ST's V2J48M35 on a blank probe and from
   the hybridlink application; ST's firmware runs on the hybridlink
