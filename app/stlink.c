@@ -168,8 +168,11 @@ static unsigned mem_size(const uint8_t *c, bool *write, bool *inc)
  * zeros, i.e. AP 0 with the default CSW). On a chip with several APs (STM32H7:
  * AP0 AXI, AP1 AHB, AP2 debug APB) ignoring them sends the access to
  * whatever AP was opened last. */
+static uint8_t core_ap;
+
 static void mem_select(const uint8_t *c)
 {
+    core_ap = c[8];
     mem_set_ap(c[8]);
     mem_set_csw_high(((uint32_t)c[9] << 8) | ((uint32_t)c[10] << 16) | ((uint32_t)c[11] << 24));
 }
@@ -334,19 +337,28 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
     /* core debug (halt, registers, reset, debug register access) uses the
      * default CSW, whatever a memory command used before. The APIv2 register
      * commands name the core's AP in the byte after their arguments
-     * (STM32H5: core on AP 1, CubeProgrammer sends 1 there); hosts that
-     * don't send zero, and the other core commands use AP 0. The DAP level
-     * commands keep the AP state they manage themselves. */
+     * (STM32H5/C5: core on AP 1, CubeProgrammer sends 1 there; the ST
+     * gdbserver names it in byte 2 of READALLREGS(_FP)); hosts that don't
+     * send zero. The core commands without an AP byte (GETSTATUS, RUNCORE,
+     * FORCEDEBUG, STEPCORE, RESETSYS, breakpoints) use the AP the last memory,
+     * register or AP register command named, as a genuine ST-Link does (it
+     * keeps it across EXIT/ENTER too). The DAP level commands keep the AP
+     * state they manage themselves. */
     switch (c[1]) {
     case DBG_APIV2_RW_MISC_OUT: case DBG_APIV2_RW_MISC_IN:
     case DBG_APIV2_INIT_AP: case DBG_APIV2_CLOSE_AP_DBG:
     case DBG_APIV2_READ_DAP_REG: case DBG_APIV2_WRITE_DAP_REG:
         break;
     default:
-        mem_set_ap(c[1] == DBG_APIV2_READREG       ? c[3] :
-                   c[1] == DBG_APIV2_WRITEREG      ? c[7] :
-                   c[1] == DBG_APIV2_WRITEDEBUGREG ? c[10] :
-                   c[1] == DBG_APIV2_READDEBUGREG  ? c[6] : 0);
+        switch (c[1]) {
+        case DBG_APIV2_READREG:         core_ap = c[3];     break;
+        case DBG_APIV2_WRITEREG:        core_ap = c[7];     break;
+        case DBG_APIV2_WRITEDEBUGREG:   core_ap = c[10];    break;
+        case DBG_APIV2_READDEBUGREG:    core_ap = c[6];     break;
+        case DBG_APIV2_READALLREGS:
+        case DBG_APIV2_READALLREGS_FP:  core_ap = c[2];     break;
+        }
+        mem_set_ap(core_ap);
         mem_set_csw_high(0);
         break;
     }
@@ -508,6 +520,8 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
 
     case DBG_APIV2_READ_DAP_REG: {
         uint16_t port = get16(c + 2), reg = get16(c + 4);
+        if (port != 0xFFFF)
+            core_ap = (uint8_t)port;
         v = 0;
         st = port == 0xFFFF ? dp_read(reg, &v) : ap_read(port, reg, &v);
         if (st != STLINK_OK)
@@ -517,6 +531,8 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
 
     case DBG_APIV2_WRITE_DAP_REG: {
         uint16_t port = get16(c + 2), reg = get16(c + 4);
+        if (port != 0xFFFF)
+            core_ap = (uint8_t)port;
         v = get32(c + 6);
         st = port == 0xFFFF ? dp_write(reg, v) : ap_write(port, reg, v);
         if (st != STLINK_OK)

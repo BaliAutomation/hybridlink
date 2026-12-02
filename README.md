@@ -664,7 +664,9 @@ Tested on a Jolt Connect against an STM32F407:
 * stlink (st-info / st-flash): probe, read 512 KiB, write + verify
 * STM32H562 and STM32C551 (core on access port 1) since 0.9.2:
   STM32CubeProgrammer 2.24 connect, read, halt, core registers, program +
-  verify, mass erase; st-info / st-flash
+  verify, mass erase; st-info / st-flash; STM32CubeIDE debugging (ST
+  gdbserver: load, breakpoints, stepping, watchpoints, FPU registers)
+  since 0.9.3
 * target swapped while the probe stays powered (Streamline blades,
   H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
   target without a replug of the probe
