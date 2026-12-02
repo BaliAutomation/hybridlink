@@ -331,16 +331,22 @@ static uint32_t debug_command(const uint8_t *c, uint8_t *r)
     uint8_t st;
     uint32_t v, addr = get32(c + 2);
 
-    /* core debug (halt, registers, reset, debug register access) is on
-     * AP 0 with the default CSW, whatever a memory command used before;
-     * the DAP level commands keep the AP state they manage themselves */
+    /* core debug (halt, registers, reset, debug register access) uses the
+     * default CSW, whatever a memory command used before. The APIv2 register
+     * commands name the core's AP in the byte after their arguments
+     * (STM32H5: core on AP 1, CubeProgrammer sends 1 there); hosts that
+     * don't send zero, and the other core commands use AP 0. The DAP level
+     * commands keep the AP state they manage themselves. */
     switch (c[1]) {
     case DBG_APIV2_RW_MISC_OUT: case DBG_APIV2_RW_MISC_IN:
     case DBG_APIV2_INIT_AP: case DBG_APIV2_CLOSE_AP_DBG:
     case DBG_APIV2_READ_DAP_REG: case DBG_APIV2_WRITE_DAP_REG:
         break;
     default:
-        mem_set_ap(0);
+        mem_set_ap(c[1] == DBG_APIV2_READREG       ? c[3] :
+                   c[1] == DBG_APIV2_WRITEREG      ? c[7] :
+                   c[1] == DBG_APIV2_WRITEDEBUGREG ? c[10] :
+                   c[1] == DBG_APIV2_READDEBUGREG  ? c[6] : 0);
         mem_set_csw_high(0);
         break;
     }
