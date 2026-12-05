@@ -694,6 +694,10 @@ Tested on a Jolt Connect against an STM32F407:
 * target swapped while the probe stays powered (Streamline blades,
   H723 -> C551) since 0.9.2: CubeProgrammer and st-info find the new
   target without a replug of the probe
+* `hybridlink probe` / `hybridlink target` since 0.9.4: STM32H723 named
+  (device, revision, core, flash size; CubeProgrammer agrees) in ST-Link,
+  CMSIS-DAP and J-Link mode; refused during OpenOCD sessions (hla,
+  stlink-dap, cmsis-dap, jlink), which carry on unaffected
 * bootloader: app -> DFU switch, dfu-util download/upload, return to app
 * ST-LinkUpgrade 3.17.11: installs ST's V2J48M35 on a blank probe and from
   the hybridlink application; ST's firmware runs on the hybridlink
