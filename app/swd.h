@@ -22,7 +22,8 @@ void     swd_init(void);
 void     swd_set_delay(uint32_t half_period_loops);
 void     swd_line_reset(void);
 /* full connect: JTAG-to-SWD, line reset, read IDCODE, power up debug */
-uint8_t  swd_connect(uint32_t *idcode);
+uint8_t  swd_wakeup(uint32_t *idcode);   /* line reset, DPIDR, SELECT = 0 */
+uint8_t  swd_connect(uint32_t *idcode);  /* swd_wakeup + debug power-up */
 void     swd_disconnect(void);
 
 uint8_t  dp_read(uint8_t addr, uint32_t *val);      /* addr = bank<<4 | reg */
@@ -33,6 +34,7 @@ uint8_t  swd_clear_errors(void);
 
 /* SWD clock in Hz (rounded down to what the port can do) */
 void     swd_set_clock(uint32_t hz);
+uint32_t swd_get_delay(void);
 /* SWD clock closest to hz, possibly a little above it */
 void     swd_set_clock_near(uint32_t hz);
 

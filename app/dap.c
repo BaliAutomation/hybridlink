@@ -64,6 +64,8 @@
 #define DP_TARGETSEL_REQ    0x0C            /* DP write, A = 0xC */
 
 
+static bool connected;                      /* DAP_Connect .. DAP_Disconnect */
+
 static struct {
     uint8_t  idle;
     uint16_t wait_retry;
@@ -409,6 +411,7 @@ static uint32_t execute_one(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_
         if (q[1] == 0 || q[1] == 1) {
             swd_init();
             swd_invalidate();
+            connected = true;
             r[1] = 1;                       /* SWD */
         } else {
             r[1] = 0;
@@ -417,6 +420,7 @@ static uint32_t execute_one(const uint8_t *q, uint32_t qlen, uint8_t *r, uint32_
 
     case ID_DISCONNECT:
         swd_disconnect();
+        connected = false;
         r[1] = DAP_OK;
         return RESULT(1, 2);
 
@@ -694,6 +698,11 @@ uint32_t dap_request_len(const uint8_t *req, uint32_t have)
         p += len;
     }
     return p;
+}
+
+bool dap_connected(void)
+{
+    return connected;
 }
 
 uint32_t dap_execute(const uint8_t *req, uint32_t req_len, uint8_t *resp)

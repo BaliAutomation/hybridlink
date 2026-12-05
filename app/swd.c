@@ -57,6 +57,11 @@ void swd_set_delay(uint32_t d)
     delay = d;
 }
 
+uint32_t swd_get_delay(void)
+{
+    return delay;
+}
+
 void swd_set_clock(uint32_t hz)
 {
     delay = swd_io_delay_for(hz);
@@ -470,7 +475,7 @@ uint8_t swd_clear_errors(void)
     return ack_to_status(transfer_retry(DP_ABORT, &abort), false);
 }
 
-uint8_t swd_connect(uint32_t *idcode)
+uint8_t swd_wakeup(uint32_t *idcode)
 {
     swd_init();
     line_ones();
@@ -489,7 +494,12 @@ uint8_t swd_connect(uint32_t *idcode)
             return ack_to_status(ack, false);
     }
     swd_clear_errors();
-    uint8_t st = dp_write(DP_SELECT, 0);
+    return dp_write(DP_SELECT, 0);
+}
+
+uint8_t swd_connect(uint32_t *idcode)
+{
+    uint8_t st = swd_wakeup(idcode);
     if (st != STLINK_OK)
         return st;
     st = dp_write(DP_CTRLSTAT, CTRL_CSYSPWRUPREQ | CTRL_CDBGPWRUPREQ);

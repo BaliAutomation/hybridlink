@@ -20,6 +20,7 @@
 void     dap_init(void);
 /* executes one request packet, returns the response length */
 uint32_t dap_execute(const uint8_t *req, uint32_t req_len, uint8_t *resp);
+bool     dap_connected(void);           /* between DAP_Connect and DAP_Disconnect */
 
 /* a DAP_TransferBlock write executed while its request is still arriving:
  * begin once the 5 byte header is in (false: not such a request), run

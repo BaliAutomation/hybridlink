@@ -9,6 +9,7 @@
 #include "hal.h"
 #include "layout.h"
 #include "settings.h"
+#include "target_query.h"
 #include "stlink.h"
 #include "dap.h"
 #include "jlink.h"
@@ -81,6 +82,7 @@ int main(void)
             stlink_usb_task();
         vcp_task();
         settings_task();
+        tq_task();
         enum settings_restart r = settings_restart_requested();
         if (r != RESTART_NONE)
             restart(r == RESTART_DFU);

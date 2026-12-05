@@ -13,6 +13,7 @@
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 #include "jlink.h"
+#include "target_query.h"
 #include "usb_desc.h"
 
 static uint8_t rhport_used;
@@ -131,6 +132,7 @@ void jlink_usb_task(void)
         return;
     if (cmd_ready && !replying && !usbd_edpt_busy(rhport_used, EP_JLINK_IN)) {
         jlink_execute(cmd, cmd_len, resp, &rep);
+        tq_activity(true);                  /* J-Link hosts never disconnect */
         cmd_ready = false;
         if (rep.total) {
             if (rep.first == 0 || rep.first > rep.total)

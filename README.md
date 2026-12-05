@@ -109,7 +109,8 @@ hybridlink set-type st --serial <serial>
 ```
 
 (`stlink` and `daplink` work as well. `set-type wch` needs a `make WCH=1`
-build; otherwise a probe set to it runs as ST-Link.)
+build. `hybridlink set-type` without a type lists the modes the probe's
+firmware has.)
 
 The mode is stored in the configuration page and the probe restarts in it.
 All modes keep the virtual COM port, the serial number, the bootloader and
@@ -361,6 +362,28 @@ It works in every mode and also while the probe is in its bootloader. From
 0.8.1 on each image carries its version in a reserved vector table slot
 (`0x34`); older images show as "older than 0.8.1", ST's firmware as such.
 
+### Finding probes and targets
+
+`hybridlink probe` lists the debug probes on USB: hybridlink in any mode or
+in its bootloader, genuine ST-Links, DAPLinks, J-Links and WCH-Links, with
+their firmware and whether `install` can convert them. For hybridlink
+probes it also names the target:
+
+```
+serial                    usb        probe                     firmware                            target
+066DFF495454657287165222  0483:3752  hybridlink, ST-Link mode  hybridlink 0.9.4, reports V2J49M36  STM32H72x/73x, Cortex-M7F, 512 KiB
+```
+
+`hybridlink target` shows the details: device ID and revision, DPIDR and
+TARGETID, the access ports and which one holds the core, the CPUID and the
+ROM table's designer. The probe only reads (the ID registers, CPUID, the
+ROM table, STM32 DBGMCU and flash size registers) and puts the debug power
+state and the AP's CSW/TAR back afterwards. It refuses while a debugger
+holds a session (an ST-Link debug session or a CMSIS-DAP connection, and in
+J-Link mode for 10 s after the last command, as J-Link hosts never
+disconnect), since CMSIS-DAP and J-Link hosts keep their own copy of the
+SWD state. Needs firmware 0.9.4 or later; not in WCH-Link mode.
+
 `hybridlink-full.bin` covers `0x08000000-0x08003FFF` including the
 configuration page; flash `bootloader.bin` and `app.bin` separately to keep
 a configuration page written by ST's updater.
@@ -489,6 +512,7 @@ app/               probe application
   rvdm.c           RISC-V debug module helpers (halt, reset, memory access)
   settings.c       mode / version settings, vendor control requests
   swd.c            SWD / ADIv5 / MEM-AP engine (bit-banged through swd_io.h)
+  target_query.c   read-only target queries for hybridlink probe / target
   vcp.c            CDC <-> UART bridge
 tools/             host helpers
 ```

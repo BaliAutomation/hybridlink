@@ -16,8 +16,11 @@
  *   IN  GET_VERSION  9 bytes: reported, stored, default (big endian each),
  *                    hybridlink major, minor, patch (patch from 0.5.1 on)
  *   OUT SET_VERSION  wValue = version word (0xFFFF = default)
- *   IN  GET_MODE     2 bytes: current mode, stored mode (raw)
- *   OUT SET_MODE     wValue = mode; the probe restarts in that mode
+ *   IN  GET_MODE     3 bytes: current mode, stored mode (raw), modes built
+ *                    into this image (bit n = mode n; from 0.9.4 on, older
+ *                    firmware sends the first two)
+ *   OUT SET_MODE     wValue = mode; the probe restarts in that mode (stalls
+ *                    for a mode this image does not have)
  *   OUT ENTER_DFU    restart into the bootloader
  *   IN  SWO_STATUS   32-bit little endian words (from 0.5.3 on): receiving,
  *                    bytes received, delivered, dropped, then port specific
@@ -29,6 +32,8 @@
  *   IN  IMAGES       8 bytes (from 0.8.1 on, also answered by the bootloader):
  *                    hl_image_version() of the bootloader, then of the
  *                    application, 32-bit little endian each
+ *   OUT TARGET_RUN, IN TARGET_RESULT (0x0B, 0x0C, from 0.9.4 on): read-only
+ *                    target queries, app/target_query.h
  *
  * SPDX-License-Identifier: MIT
  */

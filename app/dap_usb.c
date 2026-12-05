@@ -33,6 +33,7 @@
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 #include "dap.h"
+#include "target_query.h"
 #include "hal.h"
 #include "led.h"
 #include "probe_buf.h"
@@ -260,6 +261,7 @@ void dap_usb_task(void)
         if (!used || usbd_edpt_busy(rhport_used, EP_DAP_IN))
             return;
         n = dap_execute(REQ(tail), req_len[tail], RESP);
+        tq_activity(dap_connected());
     }
     tail = (tail + 1) % DAP_PACKET_COUNT;
     used--;

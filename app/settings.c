@@ -7,6 +7,7 @@
 #include "tusb.h"
 #include "hal.h"
 #include "settings.h"
+#include "target_query.h"
 
 static uint8_t page[CFG_SIZE];
 static enum probe_mode mode;
@@ -52,6 +53,16 @@ enum settings_restart settings_restart_requested(void)
     return restart;
 }
 
+/* bit n set: mode n is built into this image */
+static uint8_t modes_built(void)
+{
+    return (1u << MODE_STLINK) | (1u << MODE_DAP) | (1u << MODE_JLINK)
+#if WCH
+         | (1u << MODE_WCH)
+#endif
+         ;
+}
+
 static bool version_valid(uint16_t v)
 {
     return v == 0xFFFF || ((v >> 12) == 2 && ((v >> 6) & 0x3F) != 0);
@@ -61,6 +72,7 @@ bool settings_vendor_request(uint8_t rhport, uint8_t stage, const void *request)
 {
     const tusb_control_request_t *req = request;
     static uint8_t buf[64] __attribute__((aligned(4)));
+    static uint8_t tq_buf[TQ_RESULT_MAX];
     bool in = req->bmRequestType_bit.direction == TUSB_DIR_IN;
 
     if (req->bmRequestType_bit.recipient != TUSB_REQ_RCPT_DEVICE ||
@@ -87,7 +99,8 @@ bool settings_vendor_request(uint8_t rhport, uint8_t stage, const void *request)
                 return false;
             buf[0] = mode;
             buf[1] = (uint8_t)cfg_read16(CFG_MODE_ADDR);
-            n = 2;
+            buf[2] = modes_built();             /* not sent before 0.9.4 */
+            n = 3;
             break;
         case HL_REQ_SWO_STATUS:
             if (!in)
@@ -114,13 +127,23 @@ bool settings_vendor_request(uint8_t rhport, uint8_t stage, const void *request)
                 return false;
             return tud_control_status(rhport, req);
         case HL_REQ_SET_MODE:
-            if (in || (req->wValue >= MODE_COUNT && req->wValue != 0xFFFF))
+            if (in || (req->wValue != 0xFFFF &&
+                       (req->wValue >= MODE_COUNT || !(modes_built() & (1u << req->wValue)))))
                 return false;
             return tud_control_status(rhport, req);
         case HL_REQ_ENTER_DFU:
             if (in)
                 return false;
             return tud_control_status(rhport, req);
+        case HL_REQ_TARGET_RUN:
+            if (in || req->wLength == 0 || req->wLength > TQ_SCRIPT_MAX)
+                return false;
+            return tud_control_xfer(rhport, req, tq_buf, req->wLength);
+        case HL_REQ_TARGET_RESULT:
+            if (!in)
+                return false;
+            n = (uint16_t)tq_result(tq_buf, sizeof tq_buf);
+            return tud_control_xfer(rhport, req, tq_buf, req->wLength < n ? req->wLength : n);
         default:
             return false;
         }
@@ -144,6 +167,9 @@ bool settings_vendor_request(uint8_t rhport, uint8_t stage, const void *request)
             break;
         case HL_REQ_ENTER_DFU:
             restart = RESTART_DFU;
+            break;
+        case HL_REQ_TARGET_RUN:
+            tq_start(tq_buf, req->wLength);
             break;
         }
     }

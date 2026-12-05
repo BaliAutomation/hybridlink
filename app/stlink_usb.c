@@ -11,6 +11,7 @@
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 #include "stlink.h"
+#include "target_query.h"
 #include "hal.h"
 #include "usb_desc.h"
 #include "probe_buf.h"
@@ -368,6 +369,7 @@ void stlink_usb_task(void)
 
     uint32_t rlen = 0;
     stlink_execute(cmd, data, &rlen);
+    tq_activity(stlink_debug_active());
     if (rlen)
         usbd_edpt_xfer(rhport_used, EP_STLINK_IN, data, (uint16_t)rlen, false);
 

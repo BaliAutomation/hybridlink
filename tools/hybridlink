@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """hybridlink host helper.
 
+  hybridlink probe                 list the debug probes on USB: hybridlink
+                                      (any mode or its bootloader), ST-Link,
+                                      DAPLink, J-Link, WCH-Link, and whether
+                                      install can convert them
+  hybridlink target [--serial SN]  identify the target: chip, core, flash
+                                      size, debug and access ports (firmware
+                                      0.9.4 on; not while a debugger uses it)
   hybridlink info  [--serial SN]   show version / mode / target voltage
   hybridlink version [--serial SN] show the installed bootloader and
                                       application versions (also while the
@@ -16,9 +23,11 @@
                                       over USB and install the application;
                                       a protected ST bootloader stays and the
                                       application runs under it
-  hybridlink set-type st[link] | dap[link] | wch[link] | jlink [--serial SN]
-                                      switch between ST-Link and CMSIS-DAP
-                                      (DAPLink compatible) mode
+  hybridlink set-type st[link] | dap[link] | jlink | wch[link] [--serial SN]
+                                      switch between ST-Link, CMSIS-DAP
+                                      (DAPLink compatible), J-Link and (in
+                                      WCH=1 builds) WCH-Link mode; without a
+                                      type, list the modes the probe has
   hybridlink set-version V2J49M36 | default | auto [--serial SN]
                                       change the ST-Link version the probe
                                       reports; "auto" raises it until the
@@ -108,6 +117,16 @@ def jlink_serial(sthex):
     return f"{100000000 + mix % 900000000:012d}"
 
 
+def same_probe(sn, serial):
+    """sn (a device's serial) belongs to the probe asked for as serial. In
+    J-Link mode the probe reports a decimal serial derived from its hex UID
+    serial, so either of them may be on either side: a probe found in
+    J-Link mode comes back with its hex serial after set-type or in its
+    bootloader"""
+    return sn is not None and serial is not None and (
+        sn == serial or jlink_serial(sn) == serial or jlink_serial(serial) == sn)
+
+
 def find(serial, wait=0.0):
     """the probe: an ST-Link, or hybridlink in CMSIS-DAP mode"""
     t = time.time()
@@ -119,8 +138,7 @@ def find(serial, wait=0.0):
             if not st and ids not in HL_IDS:
                 continue
             sn = serial_of(d, errors)
-            if serial is not None and sn != serial and not (
-                    ids in JLINK_IDS and jlink_serial(serial) == sn):
+            if serial is not None and not same_probe(sn, serial):
                 continue
             if not st and hl_versions(d) is None:
                 continue                    # some other CMSIS-DAP probe / a WCH-Link
@@ -176,10 +194,39 @@ def hl_versions(d):
 
 def hl_mode(d):
     try:
-        r = bytes(d.ctrl_transfer(0xC0, HL_REQ_GET_MODE, 0, HL_REQ_MAGIC, 2, 1000))
+        r = bytes(d.ctrl_transfer(0xC0, HL_REQ_GET_MODE, 0, HL_REQ_MAGIC, 3, 1000))
     except usb.core.USBError:
         return None
-    return r[0] if len(r) == 2 else None
+    return r[0] if len(r) >= 2 else None
+
+
+def hl_modes_built(d):
+    """(modes the probe's image has as a set of mode numbers, exact).
+    Firmware before 0.9.4 does not say: then a guess from its version,
+    with WCH-Link included because a WCH=1 build may have it"""
+    try:
+        r = bytes(d.ctrl_transfer(0xC0, HL_REQ_GET_MODE, 0, HL_REQ_MAGIC, 3, 1000))
+    except usb.core.USBError:
+        return None, False
+    if len(r) >= 3:
+        return {m for m in MODE_NAMES if r[2] >> m & 1}, True
+    o = hl_versions(d)
+    if o is None:
+        return None, False
+    fw = tuple(int(x) for x in o[3].split("."))
+    return ({0, 1, 2, 3} if fw >= (0, 9, 0) else {0, 1, 2}), False
+
+
+MODE_ARGS = {0: "stlink", 1: "dap", 3: "jlink", 2: "wch"}
+
+
+def mode_choices(d):
+    """the set-type arguments the probe accepts, for messages"""
+    b, exact = hl_modes_built(d)
+    if b is None:
+        b = set(MODE_ARGS)
+    return " | ".join(MODE_ARGS[m] + ("" if exact or m != 2 else " (WCH=1 builds only)")
+                      for m in MODE_ARGS if m in b)
 
 
 def info(d):
@@ -360,7 +407,7 @@ def wait_bootloader(sn, timeout, want=None):
     t = time.time()
     while time.time() - t < timeout:
         bl = bootloaders()
-        hit = [d for d in bl if serial_of(d) == sn]
+        hit = [d for d in bl if same_probe(serial_of(d), sn)]
         if not hit and len(bl) == 1:
             hit = bl
         if hit and (want is None or interfaces(hit[0]) == want):
@@ -602,6 +649,7 @@ def install(sn, installer, app):
     d = wait_bootloader(sn, 10.0)
     if d is None:
         sys.exit("the probe did not show up in its bootloader")
+    sn = serial_of(d)                       # the hex one, also after J-Link mode
     kind = "hybridlink" if interfaces(d) == 2 else "ST"
     v2 = raw_serial(d)                      # ST-Link/V2 (e.g. the cheap clones)
     print(f"{kind}{'-Link/V2' if v2 else ''} bootloader found, uploading the installer")
@@ -633,6 +681,327 @@ def install(sn, installer, app):
     info(find(sn, wait=8.0))
 
 
+# ---- target identification ------------------------------------------------
+#
+# The probe (0.9.4 on) runs short read-only scripts of DP, AP and memory
+# reads between debug sessions (app/target_query.h); the names are worked
+# out here.
+
+HL_REQ_TARGET_RUN = 0x0B
+HL_REQ_TARGET_RESULT = 0x0C
+TQ_STATES = {2: "a debug session is open", 3: "busy (a host is using the probe)",
+             4: "not available in WCH-Link mode", 5: "bad script"}
+ST_OK = 0x80
+
+
+class TargetBusy(Exception):
+    pass
+
+
+def tq_run(d, ops, wait=2.5):
+    """run [("dp", a) | ("ap", ap, a) | ("mem", ap, addr)]; returns
+    (dpidr or None, ctrl/stat before, [value or None per op])"""
+    sc = b""
+    for o in ops:
+        if o[0] == "dp":
+            sc += bytes([1, o[1]])
+        elif o[0] == "ap":
+            sc += bytes([2, o[1], o[2]])
+        else:
+            sc += bytes([3, o[1]]) + o[2].to_bytes(4, "little")
+    t = time.time()
+    while True:
+        d.ctrl_transfer(0x40, HL_REQ_TARGET_RUN, 0, HL_REQ_MAGIC, sc, 1000)
+        for _ in range(50):
+            r = bytes(d.ctrl_transfer(0xC0, HL_REQ_TARGET_RESULT, 0, HL_REQ_MAGIC,
+                                      10 + 5 * len(ops), 1000))
+            if r[0] != 1:                   # not pending
+                break
+            time.sleep(0.01)
+        if r[0] == 0:
+            break
+        if r[0] != 3 or time.time() - t > wait:
+            raise TargetBusy(TQ_STATES.get(r[0], f"state {r[0]}"))
+        time.sleep(0.25)                    # a host just sent commands
+    if r[1] != ST_OK:
+        return None, 0, []
+    vals = []
+    for i in range(len(ops)):
+        b = r[10 + 5 * i:15 + 5 * i]
+        vals.append(int.from_bytes(b[1:5], "little") if len(b) == 5 and b[0] == ST_OK
+                    else None)
+    return (int.from_bytes(r[2:6], "little"), int.from_bytes(r[6:10], "little"), vals)
+
+
+CORTEX = {0xC20: "Cortex-M0", 0xC60: "Cortex-M0+", 0xC21: "Cortex-M1",
+          0xC23: "Cortex-M3", 0xC24: "Cortex-M4", 0xC27: "Cortex-M7",
+          0xD20: "Cortex-M23", 0xD21: "Cortex-M33", 0xD22: "Cortex-M55",
+          0xD23: "Cortex-M85", 0xD24: "Cortex-M52", 0xD31: "Cortex-M35P"}
+
+# JEP106 designer codes as DP TARGETID and CoreSight PIDR give them:
+# continuation count << 7 | identity code
+DESIGNERS = {0x020: "STMicroelectronics", 0x23B: "Arm", 0x015: "NXP",
+             0x144: "Nordic Semiconductor", 0x01F: "Microchip (Atmel)",
+             0x017: "Texas Instruments", 0x1A1: "Silicon Labs",
+             0x493: "Raspberry Pi", 0x3D1: "GigaDevice"}
+
+# STM32 DEV_ID (DBGMCU IDCODE[11:0], TARGETID part number on DPv2 parts)
+STM32_IDS = {
+    0x412: "STM32F10x low density", 0x410: "STM32F10x medium density",
+    0x414: "STM32F10x high density", 0x430: "STM32F10x XL density",
+    0x418: "STM32F105/107", 0x420: "STM32F100 low/medium density",
+    0x428: "STM32F100 high density",
+    0x411: "STM32F2xx", 0x413: "STM32F405/407/415/417",
+    0x419: "STM32F42x/43x", 0x423: "STM32F401xB/C", 0x433: "STM32F401xD/E",
+    0x431: "STM32F411", 0x458: "STM32F410", 0x441: "STM32F412",
+    0x421: "STM32F446", 0x434: "STM32F469/479", 0x463: "STM32F413/423",
+    0x449: "STM32F74x/75x", 0x451: "STM32F76x/77x", 0x452: "STM32F72x/73x",
+    0x450: "STM32H74x/75x", 0x480: "STM32H7A3/7B3/7B0", 0x483: "STM32H72x/73x",
+    0x485: "STM32H7Rx/7Sx", 0x474: "STM32H503", 0x484: "STM32H562/563/573",
+    0x478: "STM32H523/533",
+    0x444: "STM32F03x", 0x445: "STM32F04x/F070x6", 0x440: "STM32F05x/F030x8",
+    0x448: "STM32F07x", 0x442: "STM32F09x/F030xC",
+    0x422: "STM32F302xB/C/303xB/C/358", 0x432: "STM32F37x",
+    0x438: "STM32F303x6/8/334/328", 0x439: "STM32F301/302x6/8/318",
+    0x446: "STM32F302xD/E/303xD/E/398",
+    0x416: "STM32L1 cat. 1", 0x429: "STM32L1 cat. 2", 0x427: "STM32L1 cat. 3",
+    0x436: "STM32L1 cat. 4/5", 0x437: "STM32L1 cat. 5/6",
+    0x457: "STM32L0 cat. 1", 0x425: "STM32L0 cat. 2", 0x417: "STM32L0 cat. 3",
+    0x447: "STM32L0 cat. 5",
+    0x435: "STM32L43x/44x", 0x462: "STM32L45x/46x", 0x464: "STM32L41x/42x",
+    0x415: "STM32L47x/48x", 0x461: "STM32L496/4A6", 0x470: "STM32L4R/4S",
+    0x471: "STM32L4P5/4Q5", 0x472: "STM32L55x/56x",
+    0x455: "STM32U535/545", 0x482: "STM32U57x/58x", 0x481: "STM32U59x/5Ax",
+    0x476: "STM32U5Fx/5Gx",
+    0x468: "STM32G431/441", 0x469: "STM32G47x/48x", 0x479: "STM32G491/4A1",
+    0x466: "STM32G03x/04x", 0x456: "STM32G05x/06x", 0x460: "STM32G07x/08x",
+    0x467: "STM32G0Bx/0Cx",
+    0x443: "STM32C011/031", 0x493: "STM32C071",
+    0x494: "STM32WB1x", 0x495: "STM32WB5x/3x", 0x497: "STM32WLE/WL5x",
+}
+
+# where DBGMCU IDCODE sits (DPv1 parts; DPv2 ones report it in TARGETID)
+DBGMCU_ADDRS = (0xE0042000, 0x40015800, 0xE0044000, 0x5C001000)
+
+# flash size register (16 bit, KiB) by DEV_ID prefix family
+def stm32_flash_reg(dev):
+    name = STM32_IDS.get(dev, "")
+    for pre, a in (("STM32F0", 0x1FFFF7CC), ("STM32F3", 0x1FFFF7CC),
+                   ("STM32F10", 0x1FFFF7E0), ("STM32F2", 0x1FFF7A22),
+                   ("STM32F4", 0x1FFF7A22), ("STM32F72", 0x1FF07A22),
+                   ("STM32F7", 0x1FF0F442), ("STM32H7", 0x1FF1E880),
+                   ("STM32L4", 0x1FFF75E0), ("STM32G", 0x1FFF75E0),
+                   ("STM32WB", 0x1FFF75E0), ("STM32L0", 0x1FF8007C)):
+        if name.startswith(pre):
+            return a
+    return None
+
+
+def designer_name(code):
+    return DESIGNERS.get(code, f"JEP106 {code >> 7}:{code & 0x7F:#04x}")
+
+
+def target_identify(d):
+    """dict describing the target, or raises TargetBusy"""
+    t = {}
+    dpidr, cs, v = tq_run(d, [("dp", 0x00), ("dp", 0x24)])
+    if dpidr is None:
+        t["error"] = ("no SWD answer (target unpowered or not connected; "
+                      "multidrop targets such as the RP2040 are not supported)")
+        return t
+    dpv = (dpidr >> 12) & 0xF
+    t["dpidr"] = dpidr
+    t["dp"] = f"DPv{dpv}" + (" (ADIv6)" if dpv >= 3 else "")
+    t["debug_power"] = "on" if cs & (1 << 29) else "off"
+    tid = v[1] if dpv >= 2 else None
+    if tid is not None:
+        t["targetid"] = tid
+        t["designer"] = designer_name((tid >> 1) & 0x7FF)
+        t["part"] = (tid >> 12) & 0xFFFF
+    if dpv >= 3:                            # APs are addressed differently
+        return target_names(t)
+    ops = [("ap", ap, a) for ap in range(8) for a in (0xFC, 0xF8)]
+    _, _, v = tq_run(d, ops)
+    aps = {}
+    for ap in range(8):
+        idr, base = v[2 * ap], v[2 * ap + 1]
+        if idr:
+            aps[ap] = (idr, base)
+    t["aps"] = aps
+    mem = [ap for ap, (idr, _) in aps.items() if (idr >> 13) & 0xF == 8]
+    for ap in mem:                          # the core: first AP with a CPUID
+        _, _, v = tq_run(d, [("mem", ap, 0xE000ED00), ("mem", ap, 0xE000EF40)])
+        if v and v[0] and v[0] >> 24 in (0x41, 0x63):
+            t["ap"] = ap
+            t["cpuid"] = v[0]
+            t["core"] = CORTEX.get((v[0] >> 4) & 0xFFF, f"CPUID {v[0]:#010x}")
+            if v[1]:
+                t["core"] += "F"            # MVFR0 says there is an FPU
+            break
+    if "ap" not in t:
+        return target_names(t)
+    ap = t["ap"]
+    base = aps[ap][1]
+    if base not in (None, 0xFFFFFFFF) and base & 1:
+        b = base & 0xFFFFF000
+        _, _, v = tq_run(d, [("mem", ap, b + o) for o in (0xFE0, 0xFE4, 0xFE8, 0xFEC)])
+        if all(x is not None for x in v):
+            p = [x & 0xFF for x in v]
+            code = (p[2] & 0x7) << 4 | p[1] >> 4          # PIDR1/2: identity
+            _, _, c = tq_run(d, [("mem", ap, b + 0xFD0)])
+            cont = (c[0] or 0) & 0xF                       # PIDR4: continuation
+            t["rom_designer"] = cont << 7 | code
+            t["rom_part"] = p[0] | (p[1] & 0xF) << 8
+    st = t.get("designer") == "STMicroelectronics" or t.get("rom_designer") == 0x020
+    if st:
+        dev = None                          # DBGMCU first: it has the revision
+        _, _, v = tq_run(d, [("mem", ap, a) for a in DBGMCU_ADDRS])
+        for x in v:
+            if x is not None and x & 0xFFF in STM32_IDS:
+                dev, t["rev"] = x & 0xFFF, x >> 16
+                break
+        if dev is None and t.get("designer") == "STMicroelectronics":
+            dev = t["part"] >> 4            # ST's TARGETID part: DEV_ID << 4
+        if dev is not None:
+            t["dev_id"] = dev
+            fr = stm32_flash_reg(dev)
+            if fr is not None:
+                _, _, v = tq_run(d, [("mem", ap, fr & ~3)])
+                if v and v[0] is not None:
+                    kib = (v[0] >> (8 * (fr & 2))) & 0xFFFF
+                    if 0 < kib < 0xFFFF:
+                        t["flash_kib"] = kib
+    return target_names(t)
+
+
+def target_names(t):
+    if "dev_id" in t:
+        t["name"] = STM32_IDS.get(t["dev_id"], f"STM32 (device {t['dev_id']:#05x})")
+    elif t.get("designer") == "Raspberry Pi":
+        t["name"] = {0x0004: "RP2350", 0x1002: "RP2040"}.get(
+            t["part"], f"Raspberry Pi part {t['part']:#06x}")
+    elif "designer" in t:
+        t["name"] = f"{t['designer']} part {t['part']:#06x}"
+    elif "rom_designer" in t:
+        t["name"] = f"{designer_name(t['rom_designer'])} part {t['rom_part']:#05x}"
+    else:
+        t["name"] = "unknown"
+    return t
+
+
+def target_short(t):
+    if "error" in t:
+        return "no target"
+    s = t["name"]
+    if "core" in t:
+        s += f", {t['core']}"
+    if "flash_kib" in t:
+        s += f", {t['flash_kib']} KiB"
+    return s
+
+
+def target_cmd(d):
+    if hl_versions(d) is None:
+        sys.exit("the probe is not running the hybridlink application")
+    try:
+        t = target_identify(d)
+    except TargetBusy as e:
+        sys.exit(f"target: {e}")
+    except usb.core.USBError:
+        sys.exit("target: this firmware cannot query the target (needs 0.9.4)")
+    if "error" in t:
+        sys.exit(f"target: {t['error']}")
+    print(f"target   {target_short(t)}")
+    if "dev_id" in t:
+        rev = f", revision {t['rev']:#06x}" if "rev" in t else ""
+        print(f"device   {t['dev_id']:#05x}{rev}")
+    print(f"dpidr    {t['dpidr']:#010x} ({t['dp']}, debug power was {t['debug_power']})")
+    if "targetid" in t:
+        print(f"targetid {t['targetid']:#010x} ({t['designer']}, part {t['part']:#06x})")
+    for ap, (idr, base) in sorted(t.get("aps", {}).items()):
+        core = "  <- core" if ap == t.get("ap") else ""
+        print(f"ap{ap}      idr {idr:#010x}  base {base or 0:#010x}{core}")
+    if "cpuid" in t:
+        print(f"cpuid    {t['cpuid']:#010x}")
+    if "rom_designer" in t:
+        print(f"rom      {designer_name(t['rom_designer'])}, part {t['rom_part']:#05x}")
+
+
+# ---- probe list -------------------------------------------------------------
+
+STV3_PIDS = (0x374E, 0x374F, 0x3753, 0x3754, 0x3757)   # STM32F723 based
+
+
+def describe(d):
+    """(what, firmware, note) for a USB device that is a debug probe, or None"""
+    ids = (d.idVendor, d.idProduct)
+    usbid = f"{d.idVendor:04x}:{d.idProduct:04x}"
+    try:
+        o = hl_versions(d)
+        if o is not None:                   # hybridlink application
+            m = hl_mode(d)
+            fw = f"hybridlink {o[3]}"
+            if d.idVendor == ST_VID and d.idProduct == 0x3752:
+                fw += f", reports {vstr(o[0])}"
+            return f"hybridlink, {MODE_NAMES.get(m, m)} mode", fw, ""
+        if d.idVendor == ST_VID and d.idProduct == BOOT_PID:
+            if st_v2_app(d):
+                v = cmd(d, [0xF1, 0x80], 6)
+                return ("ST-Link/V2", vstr((v[0] << 8) | v[1]),
+                        "install converts it (replug first)")
+            if interfaces(d) == 2:
+                im = hl_images(d)
+                return ("hybridlink bootloader",
+                        image_str(im[0], "bootloader") if im else "",
+                        "in DFU: update flashes the application")
+            v = cmd(d, [0xF1, 0x80], 6)
+            return ("ST bootloader", vstr((v[0] << 8) | v[1]),
+                    "install converts it")
+        if d.idVendor == ST_VID and d.idProduct in ST_PIDS:
+            v = cmd(d, [0xF1, 0x80], 6)
+            return ("ST-Link/V2-1", vstr((v[0] << 8) | v[1]), "install converts it")
+        if d.idVendor == ST_VID and d.idProduct in STV3_PIDS:
+            return "ST-Link V3", "", "not supported (other MCU)"
+        if ids in DAP_IDS:
+            return "DAPLink", "", "install converts an STM32F103 one"
+        if d.idVendor == 0x1366:
+            return "J-Link", "", ""
+        if ids in WCH_IDS or ids == (0x1A86, 0x8012):
+            return "WCH-Link", "", ""
+    except usb.core.USBError as e:
+        return f"{usbid} (busy or no access: {e.strerror or e})", "", ""
+    return None
+
+
+def probe_list():
+    rows = []
+    for d in usb.core.find(find_all=True):
+        if not (d.idVendor in (ST_VID, 0x1366) or (d.idVendor, d.idProduct) in
+                HL_IDS + ((0x1A86, 0x8012),)):
+            continue
+        r = describe(d)
+        if r is None:
+            continue
+        tgt = ""
+        if r[0].startswith("hybridlink,") and "WCH" not in r[0]:
+            try:
+                tgt = target_short(target_identify(d))
+            except TargetBusy as e:
+                tgt = str(e).split(" (")[0]
+            except usb.core.USBError:
+                tgt = "(update to 0.9.4)"
+        rows.append((serial_of(d) or "?", f"{d.idVendor:04x}:{d.idProduct:04x}") + r[:2]
+                    + (tgt, r[2]))
+        usb.util.dispose_resources(d)
+    if not rows:
+        print("no debug probe found")
+        return
+    hdr = ("serial", "usb", "probe", "firmware", "target", "")
+    w = [max(len(x[i]) for x in rows + [hdr]) for i in range(5)]
+    for r in [hdr] + sorted(rows):
+        print(("  ".join(r[i].ljust(w[i]) for i in range(5)) + "  " + r[5]).rstrip())
+
+
 # ---- version ---------------------------------------------------------------
 
 MIN_J = 46          # CubeIDE 2.1 refuses older, CubeCLT 1.18 refuses < J45
@@ -656,12 +1025,19 @@ def reset_old_version(sn, v2=False):
 
 
 def set_type(sn, name):
-    if name not in MODES:
-        sys.exit(f"unknown type {name!r}, use one of: {', '.join(MODES)}")
-    m = MODES[name]
     d = find(sn)
     if hl_versions(d) is None:
         sys.exit("the probe is not running the hybridlink application")
+    if not name or name not in MODES:
+        cur = hl_mode(d)
+        msg = f"unknown type {name!r}" if name else "set-type needs a type"
+        sys.exit(f"{msg}; this probe has: {mode_choices(d)}"
+                 + (f" (now {MODE_NAMES[cur]})" if cur in MODE_NAMES else ""))
+    m = MODES[name]
+    b, exact = hl_modes_built(d)
+    if exact and m not in b:
+        sys.exit(f"this probe's firmware has no {MODE_NAMES[m]} mode "
+                 f"(it has: {mode_choices(d)})")
     if hl_mode(d) == m:
         print(f"already in {MODE_NAMES[m]} mode")
         return
@@ -846,10 +1222,10 @@ def vcp_status(d):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("info", "version", "dfu", "update", "install", "set-type",
+    ap.add_argument("action", choices=("probe", "target", "info", "version", "dfu", "update", "install", "set-type",
                                        "set-version", "swo-status", "vcp-status"))
     ap.add_argument("arg", nargs="?",
-                    help="image for update, stlink|dap|wch for set-type, version for set-version")
+                    help="image for update, stlink|dap|jlink|wch for set-type, version for set-version")
     ap.add_argument("--serial")
     ap.add_argument("--app", default=None,
                     help="application installed by install (default app.bin)")
@@ -860,10 +1236,16 @@ def main():
         if dl:
             install_daplink(dl[0], a.arg or image_path("hybridlink-daplink.bin"))
             return
+    if a.action == "probe":
+        probe_list()
+        return
     d = find(a.serial)
     sn = serial_of(d)
     if a.action == "info":
         info(d)
+        return
+    if a.action == "target":
+        target_cmd(d)
         return
     if a.action == "version":
         version(d)
@@ -880,8 +1262,6 @@ def main():
         return
     if a.action == "set-type":
         usb.util.dispose_resources(d)
-        if not a.arg:
-            sys.exit("set-type needs stlink, dap or wch")
         set_type(sn, a.arg)
         return
     if a.action == "set-version":
@@ -909,6 +1289,7 @@ def main():
     d = wait_bootloader(sn, 10.0)
     if d is None:
         sys.exit("the probe did not show up in its bootloader")
+    sn = serial_of(d)                       # the hex one, also after J-Link mode
     if interfaces(d) == 1:                  # hybridlink under ST's bootloader
         st_upload(d, open(a.arg, "rb").read())
         print(f"  {os.path.basename(a.arg)} written")
@@ -920,8 +1301,8 @@ def main():
     t = time.time()
     while time.time() - t < 8.0:
         p = [x for x in usb.core.find(find_all=True)
-             if x.idVendor in (ST_VID, 0x0D28, 0x1A86) and x.idProduct != BOOT_PID
-             and serial_of(x) == sn]
+             if x.idVendor in (ST_VID, 0x0D28, 0x1A86, 0x1366) and x.idProduct != BOOT_PID
+             and same_probe(serial_of(x), sn)]
         if p:
             usb.util.dispose_resources(p[0])
             return
