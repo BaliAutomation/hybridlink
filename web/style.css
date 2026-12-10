@@ -1,0 +1,44 @@
+:root {
+  --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #677085; --line: #dde1e8;
+  --accent: #1f6feb; --accent-fg: #fff; --warn: #b54708; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11151c; --card: #1a1f29; --fg: #e3e7ee; --muted: #9099ab; --line: #2c3340;
+          --accent: #4a8df8; --accent-fg: #0b0f15; --warn: #f0a35e; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+       font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, main, footer { max-width: 860px; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 28px; }
+h1 { margin: 0; font-size: 28px; letter-spacing: -0.5px; }
+h2 { margin: 18px 0 4px; font-size: 16px; }
+.card h2:first-child { margin-top: 0; }
+.sub, .muted { color: var(--muted); }
+.sub { margin: 4px 0 20px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+        padding: 16px 18px; margin-bottom: 14px; }
+.card.warn { border-color: var(--warn); }
+.card.warn h2 { color: var(--warn); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+button, select, input { font: inherit; color: var(--fg); background: var(--card);
+       border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button.current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+input[type=file] { border: none; padding: 0; }
+label.file { color: var(--muted); }
+.wide { width: 100%; font-family: var(--mono); }
+table.kv { border-collapse: collapse; margin-top: 10px; }
+table.kv td { padding: 2px 16px 2px 0; vertical-align: top; }
+table.kv td:first-child { color: var(--muted); }
+pre { font-family: var(--mono); font-size: 13px; margin: 8px 0; white-space: pre-wrap;
+      word-break: break-all; }
+#log { max-height: 220px; overflow: auto; }
+.term { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px;
+        height: 260px; overflow: auto; }
+progress { width: 100%; height: 10px; }
+footer { padding: 8px 16px 32px; font-size: 13px; }
+a { color: var(--accent); }

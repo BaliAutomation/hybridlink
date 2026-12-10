@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hybridlink</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>hybridlink</h1>
+  <p class="sub">Open-source firmware for STM32F103 debug probes: ST-Link, CMSIS-DAP and J-Link modes.</p>
+</header>
+
+<main>
+<section id="unsupported" class="card warn" hidden>
+  <h2>This browser cannot talk to USB devices</h2>
+  <p>The page needs WebUSB: use Chrome, Edge, Opera or Brave on a desktop computer.</p>
+</section>
+
+<section class="card">
+  <div class="row">
+    <button id="connect" class="primary">Connect probe…</button>
+    <button id="reconnect" hidden>Reconnect…</button>
+    <span id="status" class="muted">No probe connected.</span>
+  </div>
+  <table id="info" class="kv" hidden></table>
+</section>
+
+<section id="actions" class="card" hidden>
+  <h2>Mode</h2>
+  <p class="muted">The probe restarts in the new mode with another USB identity.</p>
+  <div id="modes" class="row"></div>
+
+  <div id="versionbox">
+    <h2>Reported ST-Link version</h2>
+    <p class="muted">What ST's tools see in ST-Link mode. Recent STM32CubeIDE needs J46 or later.</p>
+    <div class="row">
+      <input id="version" placeholder="V2J49M36" size="12" spellcheck="false">
+      <button id="setversion">Set</button>
+      <button id="defversion">Firmware default</button>
+    </div>
+  </div>
+</section>
+
+<section id="fwcard" class="card" hidden>
+  <h2>Firmware update</h2>
+  <p id="fwinfo" class="muted"></p>
+  <div class="row">
+    <button id="update" class="primary">Update application</button>
+    <label class="file">or a file: <input id="fwfile" type="file" accept=".bin"></label>
+    <button id="dfu">Restart into the bootloader</button>
+  </div>
+  <progress id="progress" max="1" value="0" hidden></progress>
+</section>
+
+<section id="statuscard" class="card" hidden>
+  <h2>Diagnostics</h2>
+  <div class="row">
+    <button id="swo">SWO status</button>
+    <button id="vcpstat">VCP status</button>
+  </div>
+  <pre id="diag" hidden></pre>
+</section>
+
+<section class="card">
+  <h2>Serial terminal (VCP)</h2>
+  <div class="row">
+    <button id="seropen">Open port…</button>
+    <select id="baud">
+      <option>9600</option><option>19200</option><option>38400</option><option>57600</option>
+      <option selected>115200</option><option>230400</option><option>460800</option>
+      <option>921600</option><option>2000000</option>
+    </select>
+    <label><input id="crlf" type="checkbox" checked> send CR LF</label>
+    <button id="serclear">Clear</button>
+  </div>
+  <pre id="term" class="term"></pre>
+  <input id="serin" class="wide" placeholder="type a line, Enter sends" disabled>
+</section>
+
+<section class="card">
+  <h2>Log</h2>
+  <pre id="log"></pre>
+  <details id="udev" hidden>
+    <summary>Linux: give the browser access to the probe</summary>
+    <p>Install this udev rule as <code>/etc/udev/rules.d/50-hybridlink.rules</code>, then
+    <code>sudo udevadm control --reload</code> and replug the probe:</p>
+<pre>SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748|374b|3752", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1366", ATTR{idProduct}=="0105", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8010", TAG+="uaccess"</pre>
+  </details>
+</section>
+</main>
+
+<footer class="muted">
+  hybridlink is MIT licensed: <a href="https://github.com/STM32World/hybridlink">github.com/STM32World/hybridlink</a>
+</footer>
+<script src="hybridlink.js"></script>
+</body>
+</html>
