@@ -475,6 +475,24 @@ uint8_t swd_clear_errors(void)
     return ack_to_status(transfer_retry(DP_ABORT, &abort), false);
 }
 
+/* Dormant -> SWD (ADIv5.2 / ADIv6 SWJ-DP, from the published spec): a DP
+ * that powers up dormant (RP2040/RP2350) ignores JTAG-to-SWD. SWD-to-dormant
+ * first, so a DP that is in SWD state goes through the same path, then at
+ * least 8 ones, the 128-bit selection alert, 4 low cycles, the SW-DP
+ * activation code 0x1A and a line reset. */
+static void dormant_to_swd(void)
+{
+    static const uint32_t alert[4] = {
+        0x6209F392u, 0x86852D95u, 0xE3DDAFE9u, 0x19BC0EA2u };
+    line_ones();
+    write_bits(0xE3BCu, 16);            /* SWD-to-dormant */
+    write_bits(0xFFu, 8);
+    for (unsigned i = 0; i < 4; i++)
+        write_bits(alert[i], 32);
+    write_bits(0x1A0u, 12);             /* 4 low cycles, then 0x1A */
+    swd_line_reset();
+}
+
 uint8_t swd_wakeup(uint32_t *idcode)
 {
     swd_init();
@@ -489,6 +507,11 @@ uint8_t swd_wakeup(uint32_t *idcode)
     if (ack != SWD_ACK_OK) {
         /* second chance: plain line reset */
         swd_line_reset();
+        ack = transfer(0x2u | DP_IDCODE, idcode);
+    }
+    if (ack != SWD_ACK_OK) {
+        /* third: the DP may be dormant */
+        dormant_to_swd();
         ack = transfer(0x2u | DP_IDCODE, idcode);
         if (ack != SWD_ACK_OK)
             return ack_to_status(ack, false);

@@ -8,6 +8,12 @@
  * bytes below jlink_reply.prefix come from resp[], the rest are the fill byte
  * (so an 8 KiB config block streams without an 8 KiB buffer).
  *
+ * USB framing: the host (libjaylink) sends no zero-length packet after a
+ * command that is a multiple of 64 bytes, so commands are received one
+ * packet at a time and a full packet ends the command when the opcode's own
+ * length says so. In the other direction libjaylink always reads 2048-byte
+ * chunks, so a reply part that ends on a packet boundary gets a ZLP.
+ *
  * SPDX-License-Identifier: MIT
  */
 #include "tusb.h"
@@ -25,12 +31,52 @@ static uint8_t resp[JLINK_BUF];
 static uint8_t txbuf[64];
 static struct jlink_reply rep;
 static uint32_t sent;                          /* bytes of the reply sent */
-static bool replying;
+static uint32_t part;                          /* bytes of the current reply
+                                                * part (header or payload) */
+static bool replying, in_header, zlp_sent;
+
+#define JL_PKT 64u                             /* bulk max packet size */
+
+/* Length of a command whose size follows from its header, 0 if unknown (or
+ * the header is not complete yet). Only needed for commands that can be a
+ * multiple of 64 bytes long. */
+static uint16_t cmd_need(const uint8_t *c, uint16_t n)
+{
+    switch (c[0]) {
+    case 0xcf:                                  /* cf 00 <nbits:u16> dir[] out[] */
+        if (n >= 4) {
+            unsigned nb = (((unsigned)c[2] | ((unsigned)c[3] << 8)) + 7u) / 8u;
+            return (uint16_t)(4u + 2u * nb);
+        }
+        break;
+    case 0x1a:                                  /* 1a 00 01 00 <count:u32> 20*count */
+        if (n >= 8 && c[2] != 0) {
+            uint32_t cnt = (uint32_t)c[4] | ((uint32_t)c[5] << 8) |
+                           ((uint32_t)c[6] << 16) | ((uint32_t)c[7] << 24);
+            return cnt > (JLINK_BUF / 20u) ? JLINK_BUF : (uint16_t)(8u + 20u * cnt);
+        }
+        break;
+    case 0xc5:                                  /* c5 f rw <addr> <len> [data] */
+        if (n >= 11) {
+            uint32_t len = (uint32_t)c[7] | ((uint32_t)c[8] << 8) |
+                           ((uint32_t)c[9] << 16) | ((uint32_t)c[10] << 24);
+            if (c[2] == 0)
+                return 11;
+            return len > JLINK_BUF ? JLINK_BUF : (uint16_t)(11u + len);
+        }
+        break;
+    }
+    return 0;
+}
 
 static void arm_out(void)
 {
-    if (opened && !out_armed && !cmd_ready && !replying &&
-        usbd_edpt_xfer(rhport_used, EP_JLINK_OUT, cmd, sizeof cmd, false))
+    if (!opened || out_armed || cmd_ready || replying)
+        return;
+    uint16_t room = (uint16_t)(sizeof cmd - cmd_len);
+    if (room > JL_PKT)
+        room = JL_PKT;
+    if (usbd_edpt_xfer(rhport_used, EP_JLINK_OUT, cmd + cmd_len, room, false))
         out_armed = true;
 }
 
@@ -43,6 +89,7 @@ static void send_chunk(void)
         txbuf[i] = pos < rep.prefix ? resp[pos] : rep.fill;
     }
     sent += chunk;
+    part += chunk;
     usbd_edpt_xfer(rhport_used, EP_JLINK_IN, txbuf, chunk, false);
 }
 
@@ -59,8 +106,9 @@ static bool drv_deinit(void)
 static void drv_reset(uint8_t rhport)
 {
     (void)rhport;
-    opened = cmd_ready = out_armed = replying = false;
-    sent = 0;
+    opened = cmd_ready = out_armed = replying = in_header = zlp_sent = false;
+    sent = part = 0;
+    cmd_len = 0;
 }
 
 static uint16_t drv_open(uint8_t rhport, const tusb_desc_interface_t *itf, uint16_t max_len)
@@ -83,8 +131,9 @@ static uint16_t drv_open(uint8_t rhport, const tusb_desc_interface_t *itf, uint1
         return 0;
     rhport_used = rhport;
     opened = true;
-    cmd_ready = out_armed = replying = false;
-    sent = 0;
+    cmd_ready = out_armed = replying = in_header = zlp_sent = false;
+    sent = part = 0;
+    cmd_len = 0;
     arm_out();
     return len;
 }
@@ -101,14 +150,28 @@ static bool drv_xfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t 
     if (ep == EP_JLINK_OUT) {
         out_armed = false;
         if (result == XFER_RESULT_SUCCESS && n) {
-            cmd_len = (uint16_t)n;
-            cmd_ready = true;
+            cmd_len = (uint16_t)(cmd_len + n);
+            uint16_t need = cmd_need(cmd, cmd_len);
+            /* a short packet always ends the command; a full one ends it
+             * when the opcode's length is reached (or the buffer is full) */
+            if (n < JL_PKT || (need && cmd_len >= need) || cmd_len >= sizeof cmd)
+                cmd_ready = true;
         }
-    } else if (ep == EP_JLINK_IN) {
-        if (replying && sent < rep.total)
+    } else if (ep == EP_JLINK_IN && replying) {
+        bool part_done = zlp_sent || in_header || sent == rep.total;
+        if (!part_done) {
             send_chunk();                      /* next payload chunk */
-        else
-            replying = false;                  /* reply fully delivered */
+        } else if (!zlp_sent && part && part % JL_PKT == 0 && part % 2048u != 0) {
+            zlp_sent = true;                   /* part ended on a packet */
+            usbd_edpt_xfer(rhport_used, EP_JLINK_IN, NULL, 0, false);
+        } else {
+            zlp_sent = in_header = false;      /* next part, or done */
+            part = 0;
+            if (sent < rep.total)
+                send_chunk();
+            else
+                replying = false;
+        }
     }
     arm_out();
     return true;
@@ -134,11 +197,13 @@ void jlink_usb_task(void)
         jlink_execute(cmd, cmd_len, resp, &rep);
         tq_activity(true);                  /* J-Link hosts never disconnect */
         cmd_ready = false;
+        cmd_len = 0;
         if (rep.total) {
             if (rep.first == 0 || rep.first > rep.total)
                 rep.first = (uint16_t)rep.total;
-            replying = true;
-            sent = rep.first;
+            replying = in_header = true;
+            zlp_sent = false;
+            sent = part = rep.first;
             usbd_edpt_xfer(rhport_used, EP_JLINK_IN, resp, rep.first, false);
         }
     }
