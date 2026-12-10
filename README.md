@@ -755,9 +755,28 @@ software):
   4 watchpoints), gdb server started
 * halt, core register read (PC/SP), 32-bit memory read and write (RAM
   write/read-back, flash and CPUID read)
-* known gaps: an intermittent ~1 s USB reply timeout that OpenOCD retries
-  through, and SEGGER's own J-Link Commander, which applies a licence check
+* known gap: SEGGER's own J-Link Commander, which applies a licence check
   to unrecognised probes (use the open-source drivers)
+
+J-Link mode, against an RP2354 (RP2350, OpenOCD 0.12 `jlink` driver; that
+OpenOCD cannot read the Pico `rp2350.cfg`, so a short configuration with
+`dap create ... -adiv6` and `cortex_m -ap-num 0x2000` / `0x4000`):
+
+* both Cortex-M33 cores examined, halted, PC read; 32 KiB RAM write and
+  verify, byte exact
+* since 0.9.5, commands that are a multiple of 64 bytes long (libjaylink
+  sends no zero-length packet after them) and replies ending on a packet
+  boundary are framed correctly; before, such a command merged with the
+  next one and OpenOCD ran into `jaylink_swd_io() failed: timeout occurred`
+  (and a 1 s timeout at every `init`)
+
+ST-Link mode cannot debug the RP2350: OpenOCD's `stlink-dap` driver refuses
+ADIv6 debug ports ("ADIv6 dap not supported by stlink dap-direct mode"),
+and the `hla` driver has no ADIv6 either. Genuine ST-Link firmware (V2J48M35
+on the same probe) does not even read the DPIDR: it does not wake the
+RP2350's dormant debug port. Since 0.9.5 hybridlink's SWD connect falls back
+to the dormant-to-SWD wake-up, so `hybridlink target` identifies an RP2350
+in ST-Link mode too; use CMSIS-DAP or J-Link mode to debug it.
 
 WCH-Link mode (`make WCH=1`), against a CH32V307 (CH32V307V-R1 board, its own
 WCH-Link disconnected):
