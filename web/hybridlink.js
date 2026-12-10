@@ -446,7 +446,7 @@ async function update(buf, label) {
 }
 
 async function fetchImage(name) {
-  const r = await fetch(`fw/${name}`);
+  const r = await fetch(`fw/${name}`, { cache: 'no-cache' });
   if (!r.ok) throw new Error(`fw/${name}: HTTP ${r.status}`);
   return r.arrayBuffer();
 }
@@ -656,7 +656,7 @@ function showDiag(lines) {
 
 /* ---- serial terminal (Web Serial) --------------------------------------- */
 
-let port = null, reader = null;
+let port = null, reader = null, reading = null;
 
 async function serialOpen() {
   if (port) return serialClose();
@@ -676,9 +676,10 @@ async function serialOpen() {
   log(`serial port open at ${$('baud').value} baud`);
   const dec = new TextDecoder();
   const term = $('term');
-  (async () => {
-    while (port && port.readable) {
-      reader = port.readable.getReader();
+  const p = port;
+  reading = (async () => {
+    while (port === p && p.readable) {
+      reader = p.readable.getReader();
       try {
         for (;;) {
           const { value, done } = await reader.read();
@@ -693,7 +694,7 @@ async function serialOpen() {
         reader.releaseLock();
         reader = null;
       }
-      if (!port) break;
+      if (port !== p) break;
       await sleep(100);
     }
   })();
@@ -702,8 +703,11 @@ async function serialOpen() {
 async function serialClose(why = '') {
   const p = port;
   port = null;
+  if (!p) return;
+  /* the port only closes once the read loop has let go of its reader */
   if (reader) { try { await reader.cancel(); } catch (e) { /* */ } }
-  try { await p.close(); } catch (e) { /* */ }
+  if (reading) { await reading; reading = null; }
+  try { await p.close(); } catch (e) { log(`serial: ${e.message}`); }
   $('seropen').textContent = 'Open port…';
   $('serin').disabled = true;
   log(`serial port closed${why}`);
@@ -754,7 +758,7 @@ async function init() {
     if (e.key === 'Enter') { serialSend(e.target.value); e.target.value = ''; }
   };
   try {
-    manifest = await (await fetch('fw/manifest.json')).json();
+    manifest = await (await fetch('fw/manifest.json', { cache: 'no-cache' })).json();
   } catch (e) {
     manifest = null;
   }

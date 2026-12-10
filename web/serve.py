@@ -15,7 +15,7 @@ and manifest.json) for any web server, e.g. https://stm32world.com/hybridlink/.
 Python standard library only.
 SPDX-License-Identifier: MIT
 """
-import argparse, http.server, json, os, shutil, struct, sys
+import argparse, hashlib, http.server, json, os, shutil, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -58,6 +58,20 @@ def export(fw, out):
     os.makedirs(os.path.join(out, "fw"), exist_ok=True)
     for name in PAGE:
         shutil.copyfile(os.path.join(HERE, name), os.path.join(out, name))
+    # the server may not say how long to cache: name the script and the
+    # stylesheet by their content, so a browser never runs an old copy
+    page = os.path.join(out, "index.html")
+    with open(page) as f:
+        html = f.read()
+    for name in ("hybridlink.js", "style.css"):
+        with open(os.path.join(HERE, name), "rb") as f:
+            tag = hashlib.sha256(f.read()).hexdigest()[:12]
+        ref = f'"{name}"'
+        if ref not in html:
+            sys.exit(f"index.html does not load {name}")
+        html = html.replace(ref, f'"{name}?v={tag}"')
+    with open(page, "w") as f:
+        f.write(html)
     for name in m["images"]:
         shutil.copyfile(os.path.join(fw, name), os.path.join(out, "fw", name))
     with open(os.path.join(out, "fw", "manifest.json"), "w") as f:
