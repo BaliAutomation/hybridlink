@@ -67,6 +67,13 @@ with two interfaces:
   STM32CubeIDE and STM32CubeProgrammer) can install ST firmware
 * interface 1: standard USB DFU 1.1, for hybridlink images with dfu-util
 
+Since 0.9.5 the bootloader and every application mode carry BOS and
+Microsoft OS 2.0 descriptors, so Windows binds WinUSB to the bootloader's
+two interfaces and to the debug interface without a driver install:
+dfu-util, libusb based tools and WebUSB reach the probe. A vendor driver
+(ST's, SEGGER's or WCH's) that matches the USB ID still wins where it is
+installed.
+
 ## USB power
 
 Both the Jolt Connect and the Streamline Connect bring 5 V and 3.3 V out on
@@ -205,11 +212,67 @@ has
 * `hybridlink-daplink.bin`: for probes running DAPLink, drag and drop onto
   the DAPLINK drive (see [Installing](#installing)).
 * `hybridlink-full.bin`: bootloader and application, for flashing over SWD.
+* `hybridlink-web-<version>.tar.gz` (releases after 0.9.5): the
+  [web UI](#web-ui) with that release's images, as served at https://stm32world.com/hybridlink/.
 
 Releases are built by [.github/workflows/release.yml](.github/workflows/release.yml)
 when a tag `v<version>` matching `HYBRIDLINK_VERSION` in
 [common/usb_ids.h](common/usb_ids.h) is pushed; `make dist` builds the same
 archives locally.
+
+## Web UI
+
+[stm32world.com/hybridlink](https://stm32world.com/hybridlink/) manages a
+probe from the browser, with nothing to install. The page talks to the
+probe over WebUSB, so it needs a Chromium based browser (Chrome, Edge,
+Opera, Brave) on a desktop computer; Firefox and Safari have no WebUSB.
+It:
+
+* shows the probe: USB identity, serial number, firmware, mode, reported
+  ST-Link version, bootloader and application versions;
+* switches the mode and sets the reported ST-Link version (as `set-type`
+  and `set-version`);
+* updates the application through DFU, with the `app.bin` of the latest
+  release or a `.bin` file of your own, restarts the probe into its
+  bootloader and starts the application from there;
+* converts a probe running ST's ST-Link/V2-1 firmware or sitting in ST's
+  bootloader, as `hybridlink install` does: the installer through ST's
+  update protocol (the AES encryption runs in the browser through
+  WebCrypto), then the application through DFU. Probes running DAPLink,
+  and probes whose bootloader is protected, need `hybridlink install`;
+* shows the SWO and VCP status and has a serial terminal on the virtual COM
+  port (Web Serial).
+
+A mode change, a restart into the bootloader and an install each make the
+probe come back as another USB device, which the browser only lets the page
+open after you pick it once: the page then shows a Reconnect button and
+carries on from where it stopped. Brave reports a made-up per-site ID in
+place of USB serial numbers; the page finds the probe again by the IDs it
+has seen, or as the only device of the expected kind.
+
+On Linux the browser needs access to the USB device. The page shows this
+udev rule after an access error; install it as
+`/etc/udev/rules.d/50-hybridlink.rules`, run
+`sudo udevadm control --reload` and replug the probe:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748|374b|3752", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1366", ATTR{idProduct}=="0105", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8010", TAG+="uaccess"
+```
+
+On Windows, hybridlink 0.9.5 and later needs no driver (see
+[What the host sees](#what-the-host-sees)), but where ST's or SEGGER's
+driver is installed it holds the probe and the browser cannot open it.
+The web UI has been tested in Brave on Linux only so far.
+
+The page lives in [web/](web/). `web/serve.py` serves it locally with the
+images from `build/` (http://127.0.0.1:8000/; WebUSB needs https or
+localhost), and `web/serve.py --export DIR` writes the same site as static
+files; `make dist` packs that into `hybridlink-web-<version>.tar.gz`.
+[tools/update-web.sh](tools/update-web.sh), run from cron on the web server,
+installs the archive of each newer release into the site folder.
 
 ## Building
 
@@ -263,6 +326,9 @@ firmware, as shipped) or an older hybridlink bootloader:
 ```bash
 hybridlink install
 ```
+
+The [web UI](#web-ui) does the same from the browser for a probe running
+ST's firmware.
 
 This puts the probe into its bootloader, uploads `installer.bin` through the
 bootloader's ST update protocol (the same encrypted transfer ST's updater
