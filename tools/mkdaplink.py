@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn hybridlink-full.bin into a DAPLink "bootloader update" image.
+"""Turn bootloader.bin into a DAPLink "bootloader update" image.
 
 DAPLink's interface firmware replaces its own bootloader with an image that is
 dropped on the DAPLINK drive when the image
@@ -9,10 +9,12 @@ dropped on the DAPLINK drive when the image
   - is exactly the size of the bootloader region and ends in the standard
     CRC-32 of everything before it.
 The DAPLink bootloader region (0x08000000..0x0800BBFF on the STM32F103CB)
-holds the hybridlink bootloader, a blank configuration page and the
-application, so the probe starts hybridlink right after the update.
+gets the hybridlink bootloader and is blank after it, so the configuration
+page is blank and there is no application: the probe starts in the
+hybridlink bootloader and waits in DFU for the application (hybridlink
+update, or any DFU tool). The application is not limited by the region.
 
-  mkdaplink.py hybridlink-full.bin hybridlink-daplink.bin
+  mkdaplink.py bootloader.bin hybridlink-daplink.bin
 """
 import struct, sys, zlib
 

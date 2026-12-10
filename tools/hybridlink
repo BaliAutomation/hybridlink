@@ -531,7 +531,8 @@ V2_REPLUG = ("ST's ST-Link/V2 firmware cannot switch to its bootloader by comman
 # DAPLink's interface firmware accepts a bootloader update dropped on its
 # DAPLINK drive (build/hybridlink-daplink.bin, see tools/mkdaplink.py). It
 # keeps the probe bootable throughout (the first sector points at the
-# interface until the very end) and checks a CRC before switching over.
+# interface until the very end) and checks a CRC before switching over. The
+# image is the bootloader only; the application follows through DFU.
 
 DAPLINK_HIC_IDS = ("97969908",)          # stm32f103xb
 
@@ -587,11 +588,12 @@ def wait_drive(sn, timeout):
     return None
 
 
-def install_daplink(d, image):
+def install_daplink(d, image, app):
     sn = serial_of(d)
     usb.util.dispose_resources(d)
-    if not os.path.isfile(image):
-        sys.exit(f"{image} not found (run make, or make install)")
+    for f in (image, app):
+        if not os.path.isfile(f):
+            sys.exit(f"{f} not found (run make, or make install)")
     drive = wait_drive(sn, 10.0)
     if drive is None:
         sys.exit("DAPLink probe found, but not its DAPLINK drive; mount it and retry")
@@ -625,14 +627,25 @@ def install_daplink(d, image):
     i = details(drive)
     if i.get("Bootloader Version") != "0000":
         sys.exit(f"bootloader not replaced (DETAILS.TXT: {i.get('Bootloader Version')})")
-    print("hybridlink bootloader and application written, restarting the probe")
+    print("hybridlink bootloader written, restarting the probe")
     try:
         open(os.path.join(drive, "START_BL.ACT"), "w").close()
     except OSError:
         pass
-    # DAPLink's unique ID embeds the chip UID that hybridlink uses as serial
-    d = find(sn[8:32].upper() if sn and len(sn) == 48 else None, wait=15.0)
-    info(d)
+    # DAPLink's unique ID embeds the chip UID that hybridlink uses as serial;
+    # with no application yet the bootloader stays in DFU
+    hsn = sn[8:32].upper() if sn and len(sn) == 48 else None
+    b = wait_bootloader(hsn, 15.0)
+    if b is None:
+        sys.exit("the probe did not show up in its bootloader; reconnect it and\n"
+                 "run hybridlink update")
+    hsn = serial_of(b)
+    usb.util.dispose_resources(b)
+    print("hybridlink bootloader running, installing the application")
+    if not dfu_flash(hsn, app):
+        sys.exit("dfu-util failed; run hybridlink update to retry")
+    time.sleep(2.0)
+    info(find(hsn, wait=8.0))
 
 
 def install(sn, installer, app):
@@ -1234,7 +1247,8 @@ def main():
     if a.action == "install":
         dl = [x for x in daplinks() if a.serial in (None, serial_of(x))]
         if dl:
-            install_daplink(dl[0], a.arg or image_path("hybridlink-daplink.bin"))
+            install_daplink(dl[0], a.arg or image_path("hybridlink-daplink.bin"),
+                            a.app or image_path("app.bin"))
             return
     if a.action == "probe":
         probe_list()

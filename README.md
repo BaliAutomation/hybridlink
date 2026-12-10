@@ -165,8 +165,7 @@ applies a licence / genuineness check to unrecognised probes.
 ### WCH-Link mode
 
 WCH-Link mode is kept in the tree but left out of the default build (build it
-with `make WCH=1`); it grew the application past the DAPLink drag-and-drop
-image budget, and WCH offer no meaningful support for their tools. It makes
+with `make WCH=1`), as WCH offer no meaningful support for their tools. It makes
 the probe look like a WCH-Link (firmware 2.12, the
 CH549 based "WCH-Link-CH549") and debug WCH's CH32V RISC-V chips over
 RVSWD, WCH's two-wire debug interface, on the probe's SWCLK and SWDIO pins.
@@ -231,8 +230,8 @@ Outputs in `build/`:
 * `app.bin` – flash at `0x08004000`, or download through DFU
 * `hybridlink-full.bin` – both together, for the first installation over SWD
 * `installer.bin` – bootloader installer, used by `hybridlink install`
-* `hybridlink-daplink.bin` – the full image as a DAPLink bootloader update
-  (drag and drop onto the DAPLINK drive)
+* `hybridlink-daplink.bin` – the bootloader as a DAPLink bootloader update
+  (drag and drop onto the DAPLINK drive, then `hybridlink update`)
 
 The host tool `tools/hybridlink` (Python 3 with `pyusb`; `cryptography` for
 talking to ST's bootloader; `dfu-util`) runs from the source tree as it is,
@@ -310,14 +309,18 @@ On a probe running DAPLink (STM32F103 hardware, HIC ID `97969908`, as on a
 Jolt Connect or Streamline Connect), `hybridlink install` uses
 DAPLink's own bootloader update instead. It copies
 `build/hybridlink-daplink.bin` to the DAPLINK drive, checks that DAPLink
-accepted it, and restarts the probe. The same works by hand without any
-tools: drag `hybridlink-daplink.bin` onto the DAPLINK drive, wait for the
-drive to come back (no `FAIL.TXT`), and reconnect the probe.
+accepted it, restarts the probe into the hybridlink bootloader and writes
+the application through DFU. By hand: drag `hybridlink-daplink.bin` onto
+the DAPLINK drive, wait for the drive to come back (no `FAIL.TXT`),
+reconnect the probe (it comes up as the hybridlink bootloader, `0483:3748`,
+LED blinking) and run `hybridlink update` or
+`dfu-util -d 0483:3748 -a 0 -D app.bin -R`.
 
-`hybridlink-daplink.bin` (made by `tools/mkdaplink.py`) is the full image
-(bootloader, blank configuration page, application) padded to DAPLink's
-48 KiB bootloader region, with DAPLink's info block in reserved vector
-table slots at 0x20 and a CRC-32 in the last word. DAPLink writes it in a
+`hybridlink-daplink.bin` (made by `tools/mkdaplink.py`) is the hybridlink
+bootloader padded with blank flash to DAPLink's 47 KiB bootloader region,
+with DAPLink's info block in reserved vector table slots at 0x20 and a
+CRC-32 in the last word. The application is not part of it: DAPLink can
+only write that region, which leaves the application no room to grow. DAPLink writes it in a
 power-fail safe way: the first sector keeps pointing at the DAPLink
 interface until everything else is written and the CRC is checked.
 DAPLink must be running its interface firmware (the DAPLINK drive, not

@@ -13,7 +13,8 @@
  * CMSIS-DAP mode:
  *   IF0 vendor "CMSIS-DAP v2": EP1 OUT/IN bulk (64)
  *   IF1/IF2 CDC ACM VCP, as above
- *   BOS + Microsoft OS 2.0 descriptors bind WinUSB to IF0 on Windows
+ *
+ * All modes: BOS + Microsoft OS 2.0 descriptors bind WinUSB to IF0 on Windows
  *
  * SPDX-License-Identifier: MIT
  */
@@ -23,6 +24,7 @@
 #include "usb_serial.h"
 #include "usb_desc.h"
 #include "settings.h"
+#include "ms_os20.h"
 
 extern const usbd_class_driver_t stlink_driver;
 extern const usbd_class_driver_t dap_driver;
@@ -49,7 +51,7 @@ const usbd_class_driver_t *usbd_app_driver_get_cb(uint8_t *count)
 static const tusb_desc_device_t stlink_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
-    .bcdUSB             = 0x0200,
+    .bcdUSB             = 0x0210,           /* BOS for MS OS 2.0 */
     .bDeviceClass       = TUSB_CLASS_MISC,
     .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
@@ -84,7 +86,7 @@ static const tusb_desc_device_t dap_dev = {
 static const tusb_desc_device_t wch_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
-    .bcdUSB             = 0x0200,
+    .bcdUSB             = 0x0210,           /* BOS for MS OS 2.0 */
     .bDeviceClass       = TUSB_CLASS_MISC,
     .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
@@ -102,7 +104,7 @@ static const tusb_desc_device_t wch_dev = {
 static const tusb_desc_device_t jlink_dev = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
-    .bcdUSB             = 0x0200,
+    .bcdUSB             = 0x0210,           /* BOS for MS OS 2.0 */
     .bDeviceClass       = TUSB_CLASS_MISC,
     .bDeviceSubClass    = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol    = MISC_PROTOCOL_IAD,
@@ -211,53 +213,32 @@ const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
     }
 }
 
-/* ---- BOS / Microsoft OS 2.0 (CMSIS-DAP mode) -------------------------- */
+/* ---- BOS / Microsoft OS 2.0 ---------------------------------------------
+ * WinUSB on the debug interface (IF0) in every mode: CMSIS-DAP v2 needs it,
+ * and in the other modes it lets libusb tools and WebUSB reach the probe on
+ * Windows without a vendor driver. A vendor driver (ST, SEGGER, WCH) matches
+ * the VID/PID and outranks the WinUSB compatible ID where it is installed. */
 
-#define MS_OS_20_VENDOR_CODE    0x20
-#define MS_OS_20_DESC_LEN       (10 + 8 + 8 + 20 + 132)
-#define BOS_TOTAL_LEN           (TUD_BOS_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN)
-
-static const uint8_t bos_desc[] = {
-    TUD_BOS_DESCRIPTOR(BOS_TOTAL_LEN, 1),
-    TUD_BOS_MS_OS_20_DESCRIPTOR(MS_OS_20_DESC_LEN, MS_OS_20_VENDOR_CODE),
-};
+static const uint8_t bos_desc[] = { MS_OS_20_BOS(1) };
 
 const uint8_t *tud_descriptor_bos_cb(void)
 {
-    return settings_mode() == MODE_DAP ? bos_desc : NULL;
+    return bos_desc;
 }
 
-/* "DeviceInterfaceGUIDs" = the CMSIS-DAP v2 interface GUID */
-#define U16S(c) c, 0
-static const uint8_t ms_os_20_desc[] = {
-    /* set header */
-    U16_TO_U8S_LE(10), U16_TO_U8S_LE(MS_OS_20_SET_HEADER_DESCRIPTOR),
-    U32_TO_U8S_LE(0x06030000), U16_TO_U8S_LE(MS_OS_20_DESC_LEN),
-    /* configuration subset */
-    U16_TO_U8S_LE(8), U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_CONFIGURATION),
-    0, 0, U16_TO_U8S_LE(MS_OS_20_DESC_LEN - 10),
-    /* function subset: interface 0 */
-    U16_TO_U8S_LE(8), U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_FUNCTION),
-    ITF_DAP, 0, U16_TO_U8S_LE(MS_OS_20_DESC_LEN - 10 - 8),
-    /* compatible ID */
-    U16_TO_U8S_LE(20), U16_TO_U8S_LE(MS_OS_20_FEATURE_COMPATBLE_ID),
-    'W', 'I', 'N', 'U', 'S', 'B', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    /* registry property */
-    U16_TO_U8S_LE(132), U16_TO_U8S_LE(MS_OS_20_FEATURE_REG_PROPERTY),
-    U16_TO_U8S_LE(0x0007), U16_TO_U8S_LE(42),
-    U16S('D'), U16S('e'), U16S('v'), U16S('i'), U16S('c'), U16S('e'),
-    U16S('I'), U16S('n'), U16S('t'), U16S('e'), U16S('r'), U16S('f'),
-    U16S('a'), U16S('c'), U16S('e'), U16S('G'), U16S('U'), U16S('I'),
-    U16S('D'), U16S('s'), U16S(0),
-    U16_TO_U8S_LE(80),
-    U16S('{'), U16S('C'), U16S('D'), U16S('B'), U16S('3'), U16S('B'), U16S('5'),
-    U16S('A'), U16S('D'), U16S('-'), U16S('2'), U16S('9'), U16S('3'), U16S('B'),
-    U16S('-'), U16S('4'), U16S('6'), U16S('6'), U16S('3'), U16S('-'), U16S('A'),
-    U16S('A'), U16S('3'), U16S('6'), U16S('-'), U16S('1'), U16S('A'), U16S('A'),
-    U16S('E'), U16S('4'), U16S('6'), U16S('4'), U16S('6'), U16S('3'), U16S('7'),
-    U16S('7'), U16S('6'), U16S('}'), U16S(0), U16S(0),
+/* CMSIS-DAP mode: the CMSIS-DAP v2 interface GUID hosts look for */
+static const uint8_t ms_os_20_dap[] = {
+    MS_OS_20_SET_HEADER(1),
+    MS_OS_20_WINUSB_FUNCTION(ITF_DAP, "CDB3B5AD-293B-4663-AA36-1AAE46463776"),
 };
-TU_VERIFY_STATIC(sizeof(ms_os_20_desc) == MS_OS_20_DESC_LEN, "MS OS 2.0 length");
+TU_VERIFY_STATIC(sizeof(ms_os_20_dap) == MS_OS_20_SET_LEN(1), "MS OS 2.0 length");
+
+/* other modes: hybridlink's own debug interface GUID */
+static const uint8_t ms_os_20_probe[] = {
+    MS_OS_20_SET_HEADER(1),
+    MS_OS_20_WINUSB_FUNCTION(ITF_STLINK, "C736B8A0-FADF-4DA7-8BCB-D3DF23833FCE"),
+};
+TU_VERIFY_STATIC(sizeof(ms_os_20_probe) == MS_OS_20_SET_LEN(1), "MS OS 2.0 length");
 
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                 tusb_control_request_t const *req)
@@ -268,15 +249,9 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 #endif
     if (settings_vendor_request(rhport, stage, req))
         return true;
-    if (settings_mode() == MODE_DAP && req->bRequest == MS_OS_20_VENDOR_CODE &&
-        req->wIndex == 7 && req->bmRequestType_bit.direction == TUSB_DIR_IN) {
-        if (stage != CONTROL_STAGE_SETUP)
-            return true;
-        uint16_t n = req->wLength < sizeof(ms_os_20_desc) ? req->wLength
-                                                         : sizeof(ms_os_20_desc);
-        return tud_control_xfer(rhport, req, (void *)(uintptr_t)ms_os_20_desc, n);
-    }
-    return false;
+    if (settings_mode() == MODE_DAP)
+        return ms_os_20_request(rhport, stage, req, ms_os_20_dap, sizeof ms_os_20_dap);
+    return ms_os_20_request(rhport, stage, req, ms_os_20_probe, sizeof ms_os_20_probe);
 }
 
 /* ---- strings ---------------------------------------------------------- */

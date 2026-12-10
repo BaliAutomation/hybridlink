@@ -1,17 +1,20 @@
 /*
  * Bootloader descriptors: 0483:3748 like the genuine ST-Link bootloader,
  * interface 0 = ST update protocol, interface 1 = standard DFU.
+ * MS OS 2.0 descriptors bind WinUSB to both on Windows (dfu-util, WebUSB)
+ * unless ST's driver, which matches the VID/PID, is installed.
  * SPDX-License-Identifier: MIT
  */
 #include "tusb.h"
 #include "usb_ids.h"
 #include "usb_serial.h"
 #include "settings.h"
+#include "ms_os20.h"
 
 static const tusb_desc_device_t dev_desc = {
     .bLength            = sizeof(tusb_desc_device_t),
     .bDescriptorType    = TUSB_DESC_DEVICE,
-    .bcdUSB             = 0x0200,
+    .bcdUSB             = 0x0210,           /* BOS for MS OS 2.0 */
     .bDeviceClass       = 0,
     .bDeviceSubClass    = 0,
     .bDeviceProtocol    = 0,
@@ -76,12 +79,28 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     return usb_string_desc(buf, 32, strings[index]);
 }
 
+static const uint8_t bos_desc[] = { MS_OS_20_BOS(2) };
+
+const uint8_t *tud_descriptor_bos_cb(void)
+{
+    return bos_desc;
+}
+
+static const uint8_t ms_os_20_desc[] = {
+    MS_OS_20_SET_HEADER(2),
+    MS_OS_20_WINUSB_FUNCTION(0, "CD29D116-085D-4CC6-9D07-3B490855A4C6"),
+    MS_OS_20_WINUSB_FUNCTION(1, "66001CB6-2C3E-48DB-B48B-23236CDA161D"),
+};
+TU_VERIFY_STATIC(sizeof(ms_os_20_desc) == MS_OS_20_SET_LEN(2), "MS OS 2.0 length");
+
 /* IMAGES, as in the application (settings.h), so the tool can tell the
- * versions while the probe is in the bootloader */
+ * versions while the probe is in the bootloader; MS OS 2.0 descriptors */
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                 tusb_control_request_t const *req)
 {
     static uint32_t buf[2];
+    if (ms_os_20_request(rhport, stage, req, ms_os_20_desc, sizeof ms_os_20_desc))
+        return true;
     if (req->bmRequestType_bit.recipient != TUSB_REQ_RCPT_DEVICE ||
         req->bmRequestType_bit.direction != TUSB_DIR_IN ||
         req->wIndex != HL_REQ_MAGIC || req->bRequest != HL_REQ_IMAGES)

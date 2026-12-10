@@ -89,8 +89,9 @@ $(BUILD)/app.elf: $(APP_OBJ)
 $(BUILD)/hybridlink-full.bin: $(BUILD)/bootloader.bin $(BUILD)/app.bin
 	python3 tools/mkimage.py $^ $@
 
-# the same, as a bootloader update for probes running DAPLink (drag and drop)
-$(BUILD)/hybridlink-daplink.bin: $(BUILD)/hybridlink-full.bin
+# the bootloader as a bootloader update for probes running DAPLink (drag and
+# drop); the probe then waits in DFU for the application
+$(BUILD)/hybridlink-daplink.bin: $(BUILD)/bootloader.bin
 	python3 tools/mkdaplink.py $< $@
 
 clean:
