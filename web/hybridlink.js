@@ -326,6 +326,7 @@ async function reconnect() {
 }
 
 async function setMode(n, name) {
+  await serialRelease();
   log(`switching to ${name} mode`);
   await vout(HL.SET_MODE, n);
   await reattach(`${name} mode`, notBoot);
@@ -340,6 +341,7 @@ async function setVersion(v) {
 
 async function enterBootloader(then = null) {
   if (probe && probe.boot) return dev;
+  await serialRelease();
   log('restarting into the bootloader');
   await vout(HL.ENTER_DFU, 0);
   return reattach('bootloader', BOOT_ID, 8000, then);
@@ -585,6 +587,7 @@ async function installStep() {
       await stClaim();
       const r = await stCmd([0xF9, 0x00], 2);
       if (r[0] !== 0x80) throw new Error("this firmware has no command into its bootloader");
+      await serialRelease();
       log("restarting ST's firmware into its bootloader");
       try { await stCmd([0xF9, 0x01]); } catch (e) { /* it restarts */ }
       if (!(await reattach("ST's bootloader", BOOT_ID, 8000, installStep))) return;
@@ -696,14 +699,21 @@ async function serialOpen() {
   })();
 }
 
-async function serialClose() {
+async function serialClose(why = '') {
   const p = port;
   port = null;
   if (reader) { try { await reader.cancel(); } catch (e) { /* */ } }
   try { await p.close(); } catch (e) { /* */ }
   $('seropen').textContent = 'Open port…';
   $('serin').disabled = true;
-  log('serial port closed');
+  log(`serial port closed${why}`);
+}
+
+/* before the probe restarts (mode switch, update, install): close the
+ * port, or the browser keeps the old tty open and the system gives the
+ * probe's new port another name */
+async function serialRelease() {
+  if (port) await serialClose(' (the probe restarts; open it again afterwards)');
 }
 
 async function serialSend(line) {
@@ -748,6 +758,10 @@ async function init() {
   } catch (e) {
     manifest = null;
   }
+  if ('serial' in navigator)
+    navigator.serial.addEventListener('disconnect', e => {
+      if (port && e.target === port) serialClose(' (the probe went away)');
+    });
   if ('usb' in navigator) {
     navigator.usb.addEventListener('disconnect', e => {
       if (e.device === dev && !busy) {
