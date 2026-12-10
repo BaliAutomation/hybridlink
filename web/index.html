@@ -24,7 +24,16 @@
     <button id="reconnect" hidden>Reconnect…</button>
     <span id="status" class="muted">No probe connected.</span>
   </div>
+  <progress id="progress" max="1" value="0" hidden></progress>
   <table id="info" class="kv" hidden></table>
+</section>
+
+<section id="installcard" class="card" hidden>
+  <h2>Install hybridlink</h2>
+  <p class="muted">This probe runs ST's firmware. Installing writes the hybridlink bootloader
+  through ST's own update protocol, then the application through DFU. ST's firmware can be put
+  back at any time with ST's STLinkUpgrade.</p>
+  <div class="row"><button id="install" class="primary">Install hybridlink</button></div>
 </section>
 
 <section id="actions" class="card" hidden>
@@ -50,8 +59,8 @@
     <button id="update" class="primary">Update application</button>
     <label class="file">or a file: <input id="fwfile" type="file" accept=".bin"></label>
     <button id="dfu">Restart into the bootloader</button>
+    <button id="startapp" hidden>Start the application</button>
   </div>
-  <progress id="progress" max="1" value="0" hidden></progress>
 </section>
 
 <section id="statuscard" class="card" hidden>
