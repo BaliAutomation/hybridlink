@@ -57,6 +57,7 @@ jobs:
           path: |
             build/hybridlink-${{ env.VERSION }}.tar.gz
             build/hybridlink-${{ env.VERSION }}.zip
+            build/hybridlink-web-${{ env.VERSION }}.tar.gz
             build/hybridlink-daplink.bin
             build/hybridlink-full.bin
 
@@ -74,10 +75,13 @@ jobs:
               the DAPLINK drive, then reconnect the probe.
             * `hybridlink-full.bin`: bootloader + application for flashing over SWD at
               `0x08000000`.
+            * `hybridlink-web-${{ env.VERSION }}.tar.gz`: the web UI with this release's
+              images, as served at https://stm32world.com/hybridlink/.
 
             See the README for details.
           files: |
             build/hybridlink-${{ env.VERSION }}.tar.gz
             build/hybridlink-${{ env.VERSION }}.zip
+            build/hybridlink-web-${{ env.VERSION }}.tar.gz
             build/hybridlink-daplink.bin
             build/hybridlink-full.bin

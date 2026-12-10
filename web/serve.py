@@ -7,16 +7,21 @@ public site will. WebUSB and Web Serial need a secure context: http on
 localhost counts as one, so open the printed URL in Chrome or Edge.
 
   web/serve.py [--port 8000] [--bind 127.0.0.1] [--fw build]
+  web/serve.py --export DIR [--fw build]
+
+--export writes the same site as static files (page, fw/ with the images
+and manifest.json) for any web server, e.g. https://stm32world.com/hybridlink/.
 
 Python standard library only.
 SPDX-License-Identifier: MIT
 """
-import argparse, http.server, json, os, struct, sys
+import argparse, http.server, json, os, shutil, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 IMAGES = ("app.bin", "bootloader.bin", "installer.bin", "hybridlink-full.bin",
           "hybridlink-daplink.bin")
+PAGE = ("index.html", "hybridlink.js", "style.css")
 HL_MAGIC, MAGIC_OFF, VERSION_OFF = 0x4B4E4C48, 0x1C, 0x34
 
 
@@ -43,6 +48,21 @@ def manifest(fw):
             out["images"][name] = {"size": os.path.getsize(p), "version": image_version(p)}
     out["version"] = (out["images"].get("app.bin") or {}).get("version")
     return out
+
+
+def export(fw, out):
+    """the site as static files in out"""
+    m = manifest(fw)
+    if "app.bin" not in m["images"]:
+        sys.exit(f"no app.bin in {fw} (run make)")
+    os.makedirs(os.path.join(out, "fw"), exist_ok=True)
+    for name in PAGE:
+        shutil.copyfile(os.path.join(HERE, name), os.path.join(out, name))
+    for name in m["images"]:
+        shutil.copyfile(os.path.join(fw, name), os.path.join(out, "fw", name))
+    with open(os.path.join(out, "fw", "manifest.json"), "w") as f:
+        json.dump(m, f, indent=1)
+    print(f"site with hybridlink {m['version']} written to {out}")
 
 
 def handler(fw):
@@ -86,8 +106,11 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--fw", default=os.path.join(ROOT, "build"),
                     help="folder with the firmware images (default build/)")
+    ap.add_argument("--export", metavar="DIR", help="write the site as static files")
     a = ap.parse_args()
     fw = os.path.abspath(a.fw)
+    if a.export:
+        return export(fw, a.export)
     m = manifest(fw)
     if not m["images"]:
         print(f"warning: no firmware images in {fw} (run make)", file=sys.stderr)

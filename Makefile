@@ -122,7 +122,9 @@ dist: all
 	cp README.md LICENSE $(BUILD)/dist/$(DIST)/
 	tar -C $(BUILD)/dist -czf $(BUILD)/$(DIST).tar.gz $(DIST)
 	cd $(BUILD)/dist && python3 -m zipfile -c ../$(DIST).zip $(DIST)
-	@echo "$(BUILD)/$(DIST).tar.gz $(BUILD)/$(DIST).zip"
+	rm -rf $(BUILD)/web && python3 web/serve.py --export $(BUILD)/web/hybridlink --fw $(BUILD)
+	tar -C $(BUILD)/web -czf $(BUILD)/hybridlink-web-$(VERSION).tar.gz hybridlink
+	@echo "$(BUILD)/$(DIST).tar.gz $(BUILD)/$(DIST).zip $(BUILD)/hybridlink-web-$(VERSION).tar.gz"
 
 -include $(BOOT_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(INST_OBJ:.o=.d)
 
