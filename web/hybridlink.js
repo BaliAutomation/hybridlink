@@ -329,7 +329,21 @@ async function setMode(n, name) {
   await serialRelease();
   log(`switching to ${name} mode`);
   await vout(HL.SET_MODE, n);
-  await reattach(`${name} mode`, notBoot);
+  const what = `${name} mode`;
+  /* under ST's bootloader the restart lands there (leaveSt starts the app) */
+  if (!(await reattach(what, notHlBoot, 8000, () => leaveSt(what)))) return;
+  await leaveSt(what);
+}
+
+/* hybridlink under ST's protected bootloader: after a restart ST's
+ * bootloader stays until F3 07 makes it start the application */
+async function leaveSt(what) {
+  if (!probe || !probe.boot || probe.hlBoot) return;
+  log("ST's bootloader stays after a restart: starting the application");
+  await stClaim();
+  await stCmd([0xF1, 0x80], 6);
+  try { await stCmd([0xF3, 0x07]); } catch (e) { /* it restarts */ }
+  await reattach(what, notBoot, 10000);
 }
 
 async function setVersion(v) {
@@ -432,13 +446,20 @@ async function dfuLeave(ifn) {
 }
 
 const notBoot = d => usbId(d) !== BOOT_ID;
+/* anything but the hybridlink bootloader: the application, or ST's bootloader */
+const notHlBoot = d => notBoot(d) || (d.configuration && d.configuration.interfaces.length === 1);
 
 async function update(buf, label) {
   const ver = checkImage(buf);
   log(`updating the application to hybridlink ${ver} (${label}, ${buf.byteLength} bytes)`);
   const flash = async () => {
-    if (!probe.hlBoot) throw new Error("the probe runs ST's bootloader: use hybridlink update");
-    await dfuDownload(buf);
+    if (probe.hlBoot) {
+      await dfuDownload(buf);
+    } else {                                  // hybridlink under ST's bootloader
+      await stClaim();
+      await stUpload(new Uint8Array(buf));
+      log(`${buf.byteLength} bytes written, starting the application`);
+    }
     await reattach('application', notBoot, 10000);
   };
   if (!(await enterBootloader(flash))) return;   // Reconnect continues it
@@ -567,7 +588,6 @@ async function stUpload(image, base = 0x08004000) {
 let installing = null;   // { stage, app } while an install runs
 
 const stageOf = p => !p.hl && !p.boot ? 0 : (p.boot && !p.hlBoot ? 1 : (p.boot ? 2 : 3));
-const hlBoot = d => usbId(d) === BOOT_ID && (!d.configuration || d.configuration.interfaces.length === 2);
 
 async function install() {
   installing = { stage: -1, app: await fetchImage('app.bin'), inst: await fetchImage('installer.bin') };
@@ -579,7 +599,10 @@ async function install() {
 async function installStep() {
   while (installing && probe) {
     const st = stageOf(probe);
-    if (st <= installing.stage && st !== 3)
+    /* ST's bootloader twice: the installer refused (protected), the
+     * application then goes in under ST's bootloader, as tools/hybridlink does */
+    const again = st === 1 && installing.instDone && !installing.underSt;
+    if (st <= installing.stage && st !== 3 && !again)
       throw new Error(st === 1 ? "the installer did not replace ST's bootloader (protected?): use hybridlink install"
                                : 'the install did not get further');
     installing.stage = st;
@@ -591,6 +614,14 @@ async function installStep() {
       log("restarting ST's firmware into its bootloader");
       try { await stCmd([0xF9, 0x01]); } catch (e) { /* it restarts */ }
       if (!(await reattach("ST's bootloader", BOOT_ID, 8000, installStep))) return;
+    } else if (st === 1 && again) {                   // installer refused
+      log("the probe's bootloader is protected and stays; installing the application under it");
+      installing.underSt = true;
+      await stClaim();
+      await stUpload(new Uint8Array(installing.app));
+      log(`${installing.app.byteLength} bytes written, starting the application`);
+      await sleep(1000);
+      if (!(await reattach('application', notBoot, 10000, installStep))) return;
     } else if (st === 1) {                            // ST's bootloader
       log("ST's bootloader running, connecting to its update interface");
       await stClaim();
@@ -598,9 +629,11 @@ async function installStep() {
       log(`ST bootloader version ${stVersion((v[0] << 8) | v[1])}`);
       log(`uploading the installer (${installing.inst.byteLength} bytes)`);
       await stUpload(new Uint8Array(installing.inst));
+      installing.instDone = true;
       log('the installer writes the hybridlink bootloader');
       await sleep(2000);
-      if (!(await reattach('hybridlink bootloader', hlBoot, 20000, installStep))) return;
+      /* the hybridlink bootloader, or ST's again if it is protected */
+      if (!(await reattach('bootloader', BOOT_ID, 15000, installStep))) return;
     } else if (st === 2) {                            // hybridlink bootloader
       log('hybridlink bootloader running, installing the application');
       await dfuDownload(installing.app);
