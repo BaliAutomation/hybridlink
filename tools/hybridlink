@@ -13,6 +13,12 @@
                                       application versions (also while the
                                       probe is in its bootloader)
   hybridlink dfu   [--serial SN]   switch the probe into the DFU bootloader
+  hybridlink start-app [--serial SN]
+                                      leave the bootloader (ST's or the
+                                      hybridlink one) and check that the
+                                      hybridlink application runs; ST's V2
+                                      bootloader on the cheap clones waits
+                                      for this after every power-up
   hybridlink update [app.bin] [--serial SN]
                                       switch to the bootloader and flash the
                                       application (dfu-util, or ST's protocol
@@ -519,6 +525,52 @@ def st_v2_app(d):
     bootloader's USB ID; it reports a mode other than 0 (DFU)"""
     return (d.idProduct == BOOT_PID and interfaces(d) == 1
             and cmd(d, [0xF5], 2)[0] != 0)
+
+
+def wait_app(sn, timeout):
+    """the probe back from its bootloader, running an application"""
+    t = time.time()
+    while time.time() - t < timeout:
+        for x in usb.core.find(find_all=True):
+            ids = (x.idVendor, x.idProduct)
+            if not ((x.idVendor == ST_VID and x.idProduct in ST_PIDS) or ids in HL_IDS):
+                continue
+            if not same_probe(serial_of(x, []), sn):
+                continue
+            try:
+                if x.idProduct == BOOT_PID and not st_v2_app(x):
+                    continue                # still (or again) in a bootloader
+            except usb.core.USBError:
+                continue                    # going away or not ready yet
+            return x
+        time.sleep(0.2)
+    return None
+
+
+def start_app(d):
+    """leave the bootloader with F3 07 (ST's protocol; the hybridlink
+    bootloader answers it on interface 0 too) and check the application"""
+    sn = serial_of(d)
+    if d.idProduct != BOOT_PID or st_v2_app(d):
+        o = hl_versions(d)
+        m = hl_mode(d) if o else None
+        usb.util.dispose_resources(d)
+        if o is None:
+            sys.exit("the probe is not in a bootloader and does not run hybridlink")
+        print(f"hybridlink {o[3]} already running, mode {MODE_NAMES.get(m, '?')}")
+        return
+    st_leave(d)
+    d = wait_app(sn, 10.0)
+    if d is None:
+        sys.exit("the probe did not leave its bootloader")
+    o = hl_versions(d)
+    m = hl_mode(d) if o else None
+    usb.util.dispose_resources(d)
+    if o is None:
+        sys.exit(f"the bootloader started an application that is not hybridlink "
+                 f"(USB {d.idVendor:04x}:{d.idProduct:04x}); install hybridlink first")
+    print(f"hybridlink {o[3]} running, mode {MODE_NAMES.get(m, '?')} "
+          f"(USB {d.idVendor:04x}:{d.idProduct:04x})")
 
 
 V2_REPLUG = ("ST's ST-Link/V2 firmware cannot switch to its bootloader by command\n"
@@ -1236,7 +1288,7 @@ def vcp_status(d):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("probe", "target", "info", "version", "dfu", "update", "install", "set-type",
-                                       "set-version", "swo-status", "vcp-status"))
+                                       "set-version", "swo-status", "vcp-status", "start-app"))
     ap.add_argument("arg", nargs="?",
                     help="image for update, stlink|dap|jlink|wch for set-type, version for set-version")
     ap.add_argument("--serial")
@@ -1257,6 +1309,9 @@ def main():
     sn = serial_of(d)
     if a.action == "info":
         info(d)
+        return
+    if a.action == "start-app":
+        start_app(d)
         return
     if a.action == "target":
         target_cmd(d)

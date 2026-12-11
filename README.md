@@ -411,6 +411,10 @@ hybridlink dfu
 dfu-util -d 0483:3748 -a 0 -D build/app.bin -R
 ```
 
+`hybridlink start-app` leaves the bootloader again without writing
+anything (a probe under ST's V2 bootloader, see the clone section below,
+needs it after every power-up).
+
 The usual ST-Link udev rules (as shipped with STM32CubeIDE / stlink) already
 cover `0483:3748`, so no extra rule is needed.
 
@@ -718,8 +722,12 @@ Things to know:
   power-up it waits in update mode until a host sends "exit DFU" (`F3 07`).
   ST's tools, st-flash and OpenOCD send it, after which hybridlink
   re-enumerates as `0483:3752`, so the first tool run after plugging in
-  may fail and the second works. The `hybridlink` tool starts the
-  application itself when it needs it.
+  may fail and the second works. Host software for CMSIS-DAP and J-Link
+  mode (pyOCD, probe-rs, OpenOCD's cmsis-dap driver, SEGGER's tools) does
+  not know that command, so in those modes start the application after
+  plugging in with `hybridlink start-app`, which sends `F3 07`, waits for
+  the probe to come back and checks that hybridlink runs. The other
+  `hybridlink` commands start the application themselves when they need it.
 * **Serial number.** ST's V2 firmware and bootloader send the 12 UID bytes
   raw; hybridlink reports them as hex, each 32-bit word byte-reversed, as
   the V2-1 does. The `hybridlink` tool maps one to the other, so
